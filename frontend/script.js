@@ -20,6 +20,7 @@ const LEGACY_PREFERENCE_KEYS = [
     'whisper_model',
     'screenshot_interval',
     'include_screenshots',
+    'ocr_hardsub',
     'use_gpu',
     'summary_style',
     'processing_mode',
@@ -634,6 +635,7 @@ function defaultPrefs() {
             whisper_model: 'base',
             screenshot_interval: '10',
             include_screenshots: false,
+            ocr_hardsub: false,
             use_gpu: false,
             summary_style: 'detailed',
             reasoning_effort: 'auto',
@@ -763,6 +765,7 @@ function migrateLegacyPrefs() {
         if (value !== null) next.global[key] = value;
     });
     next.global.include_screenshots = next.global.include_screenshots === 'true';
+    next.global.ocr_hardsub = next.global.ocr_hardsub === 'true';
     next.global.use_gpu = next.global.use_gpu === 'true';
     // 「最大」这一档已从界面上去掉（实测对笔记任务是净伤害，见后端 generate_summary 那条）；
     // 存过它的旧偏好按「质量」处理，不要静默变成"自动"
@@ -919,6 +922,7 @@ function applyPreferencesToForm() {
     refreshWhisperModelHints();
     byId('screenshotInterval').value = prefs.global.screenshot_interval;
     byId('includeScreenshots').checked = prefs.global.include_screenshots === true;
+    byId('ocrHardsub').checked = prefs.global.ocr_hardsub === true;
     byId('useGpu').checked = prefs.global.use_gpu === true;
     byId('summaryStyle').value = prefs.global.summary_style;
     // 存过「最大」的旧偏好落到「质量」而不是被判成非法值退回 auto：
@@ -967,6 +971,7 @@ function persistGlobals() {
     values.whisper_model = byId('whisperModel').value || values.whisper_model;
     values.screenshot_interval = byId('screenshotInterval').value;
     values.include_screenshots = byId('includeScreenshots').checked;
+    values.ocr_hardsub = byId('ocrHardsub').checked;
     values.use_gpu = byId('useGpu').checked;
     values.summary_style = byId('summaryStyle').value;
     values.reasoning_effort = byId('reasoningEffort').value;
@@ -994,7 +999,7 @@ function handleModelChange() {
 // 改动即记住：曾经只有点「保存偏好」才落盘，正常提交不保存，
 // 于是重开页面必然弹回默认档案。
 function bindPreferenceAutoSave() {
-    ['whisperModel', 'summaryStyle', 'reasoningEffort', 'includeScreenshots', 'useGpu']
+    ['whisperModel', 'summaryStyle', 'reasoningEffort', 'includeScreenshots', 'useGpu', 'ocrHardsub']
         .forEach((id) => bindListener(id, 'change', persistGlobals));
     document.querySelectorAll('input[name="processingMode"]').forEach((input) => {
         input.addEventListener('change', persistGlobals);
@@ -1734,7 +1739,7 @@ async function startBiliLogin(options = {}) {
     // 两个入口共用这个函数：按钮点击会把事件对象传进来，所以只认显式 force。
     const force = Boolean(options.force);
     if (force && !window.confirm(
-        '将清除本机浏览器里的 B 站登录态和本机已保存的凭据，然后打开扫码窗口重新登录。继续吗？'
+        '将清除本机已保存的 B 站凭据，并作废当前二维码，重新获取一个新的。继续吗？'
     )) return;
     if (force) {
         try {
@@ -1766,7 +1771,8 @@ async function startBiliLogin(options = {}) {
             cancelBiliLogin();
             return;
         }
-        byId('biliLoginStatus').textContent = data.message || '请在弹出的窗口中扫码登录';
+        showBiliQr();
+        byId('biliLoginStatus').textContent = data.message || '请用 B 站手机 App 扫码登录';
         byId('biliLoginCancelBtn').hidden = false;
         byId('biliLoginBtn').disabled = true;
         biliLoginTimer = window.setInterval(pollBiliLogin, 2000);
@@ -1776,7 +1782,24 @@ async function startBiliLogin(options = {}) {
     }
 }
 
+// 二维码由后端本地生成（不启动浏览器），这里只负责挂上带时间戳的地址避免缓存
+function showBiliQr() {
+    const box = byId('biliQrBox');
+    const img = byId('biliQrImg');
+    if (!box || !img) return;
+    img.src = `${API_BASE}/bili-login/qr?t=${Date.now()}`;
+    box.hidden = false;
+}
+
+function hideBiliQr() {
+    const box = byId('biliQrBox');
+    if (!box) return;
+    box.hidden = true;
+    byId('biliQrImg').removeAttribute('src');
+}
+
 function fillBiliCredentials(cookies, notice = 'B 站凭据已导入') {
+    hideBiliQr();
     byId('sessdata').value = cookies.sessdata || '';
     byId('biliJct').value = cookies.bili_jct || '';
     byId('buvid3').value = cookies.buvid3 || '';
@@ -1832,8 +1855,12 @@ async function pollBiliLogin() {
             }
             cancelBiliLogin();
         } else if (['failed', 'timeout'].includes(data.state)) {
+            hideBiliQr();
             stopBiliLoginPolling();
             showToast(data.message || '导入失败', 'error');
+        } else if (data.has_qr === false && data.state === 'waiting') {
+            // 后端会话已换新（例如另一个标签页重新获取过二维码），跟着刷新
+            showBiliQr();
         }
     } catch {
         // 瞬时失败不停止轮询，避免扫码成功后错过回填
@@ -1849,6 +1876,7 @@ function stopBiliLoginPolling() {
     byId('biliLoginBtn').disabled = false;
     byId('biliLoginCancelBtn').hidden = true;
     byId('biliLoginStatus').textContent = '';
+    hideBiliQr();
 }
 
 async function cancelBiliLogin() {
@@ -2427,7 +2455,11 @@ async function startSummary(options = {}) {
             // 仅转录不会走截图阶段，上传时就不必让后端保留视频轨；字幕导入没有媒体可截
             const wantScreenshots = request.sourceType !== 'subtitle'
                 && !request.transcriptOnly && byId('includeScreenshots').checked;
-            const uploadResult = await uploadLocalFile(request.file, wantScreenshots);
+            const wantOcr = request.sourceType !== 'subtitle'
+                && byId('ocrHardsub').checked;
+            const uploadResult = await uploadLocalFile(
+                request.file, wantScreenshots, wantOcr
+            );
             // 文件位置由 upload_task_id 的任务记录携带；video_url 只放网络链接
             uploadTaskId = uploadResult.task_id;
             addLog(`上传完成：${uploadResult.filename || request.file.name}`, 'success');
@@ -2567,6 +2599,9 @@ function buildSummarizeConfig(
         config.llm_config = llmConfig;
     }
 
+    // 硬字幕直读与输出模式无关：仅转录模式同样能省掉一次 ASR
+    config.ocr_hardsub = byId('ocrHardsub').checked;
+
     // 平台字幕（B 站 AI 字幕 / 抖音）两条路都要靠凭据，与是否调用大模型无关
     const sessdata = byId('sessdata').value.trim();
     if (sessdata) {
@@ -2585,10 +2620,11 @@ function buildSummarizeConfig(
     return config;
 }
 
-async function uploadLocalFile(file, includeScreenshots = false) {
+async function uploadLocalFile(file, includeScreenshots = false, ocrHardsub = false) {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('include_screenshots', includeScreenshots ? '1' : '0');
+    formData.append('ocr_hardsub', ocrHardsub ? '1' : '0');
     const response = await fetch(`${API_BASE}/upload`, { method: 'POST', body: formData });
     return readResponse(response, '上传失败');
 }

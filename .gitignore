@@ -8,6 +8,7 @@ __pycache__/
 .tmp/
 .runtime/
 pytest-cache-files-*/
+pytest-of-*/
 server.stdout.log
 server.stderr.log
 .env

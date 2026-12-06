@@ -67,6 +67,7 @@ class NoCacheStaticFiles(StaticFiles):
 from pydantic import BaseModel, Field, SecretStr
 
 from . import paraformer_asr, secret_box
+from . import hardsub
 from . import asr_process
 from . import update_check
 from .config_store import BiliCredentialsUnavailable, LLM_KEYS_FILE, ConfigStore
@@ -535,6 +536,8 @@ class SummarizeRequest(BaseModel):
     summary_style: Literal["detailed", "faithful", "concise"] = "detailed"
     reasoning_effort: Literal["auto", "off", "high", "max"] = "auto"
     prefer_subtitles: bool = True
+    # 硬字幕直读：抽帧 OCR 读画面里的字幕，读不够再回退语音转写
+    ocr_hardsub: bool = False
     include_screenshots: bool = False
     screenshot_interval: int = Field(default=30, ge=5, le=300)
     whisper_model: str = "base"
@@ -554,6 +557,7 @@ class TranscribeRequest(BaseModel):
     resume_task_id: str | None = None
     processing_mode: Literal["reuse", "restart"] = "reuse"
     prefer_subtitles: bool = True
+    ocr_hardsub: bool = False
     whisper_model: str = "base"
     use_gpu: bool = False
     # B 站分 P 显式选择（页码从 1 起）；None/空 = 按 URL ?p=N 规则（缺省全部）
@@ -1686,6 +1690,8 @@ async def health_check() -> dict[str, Any]:
             "openai": importlib.util.find_spec("openai") is not None,
             # MCP 的 SSE 端点是否真的挂上了（缺 mcp 依赖时前端要说"不通"而不是给个死地址）
             "mcp_sse": MCP_SSE_ENABLED,
+            # 硬字幕识别依赖 rapidocr-onnxruntime；缺了界面就把复选框说明掉
+            "ocr": importlib.util.find_spec("rapidocr_onnxruntime") is not None,
         },
     }
 
@@ -1904,6 +1910,19 @@ async def bili_login_start(
     return await bili_login_manager.start(force=bool(payload and payload.force))
 
 
+@app.get("/api/bili-login/qr")
+async def bili_login_qr() -> Response:
+    """当前会话的登录二维码（PNG）。二维码在本地生成，不经过任何外部服务。"""
+    png = bili_login_manager.qr_png()
+    if not png:
+        raise HTTPException(status_code=404, detail="当前没有可用的登录二维码")
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/api/bili-login/status")
 async def bili_login_status() -> dict[str, Any]:
     return await bili_login_manager.status()
@@ -1938,6 +1957,7 @@ VIDEO_CONTAINER_SUFFIXES = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
 async def upload_video(
     file: UploadFile = File(...),
     include_screenshots: str | None = Form(default=None),
+    ocr_hardsub: str | None = Form(default=None),
 ) -> dict[str, str]:
     filename = Path(file.filename or "upload.bin").name
     suffix = Path(filename).suffix.lower()
@@ -1956,6 +1976,7 @@ async def upload_video(
     wants_screenshots = (include_screenshots or "").strip().lower() in {
         "1", "true", "yes"
     }
+    wants_ocr = (ocr_hardsub or "").strip().lower() in {"1", "true", "yes"}
     written = 0
     try:
         async with aiofiles.open(file_path, "wb") as destination:
@@ -1982,6 +2003,7 @@ async def upload_video(
         written >= LARGE_UPLOAD_EXTRACT_BYTES
         and suffix in VIDEO_CONTAINER_SUFFIXES
         and not wants_screenshots
+        and not wants_ocr
     ):
         audio_path = task_dir / "input.m4a"
         try:
@@ -1997,7 +2019,7 @@ async def upload_video(
             log_lines.append(
                 f"大视频已提取音频：{format_bytes_size(original_size)} → "
                 f"{format_bytes_size(audio_path.stat().st_size)}（原视频已清理；"
-                "如需截图请取消勾选该任务后重新上传）"
+                "如需截图或识别硬字幕请取消对应勾选后重新上传）"
             )
         else:
             log_lines.append(
@@ -2229,6 +2251,78 @@ async def run_queued_video_task(task_id: str, request: SummarizeRequest) -> None
         persist_task_runtime(task_id)
 
 
+async def run_hardsub_ocr(
+    task: dict[str, Any],
+    task_id: str,
+    is_local: bool,
+    uploaded_path: str | None,
+    source_url: str,
+    cookie: dict[str, str] | None,
+    should_abort: Callable[[], bool],
+    notes: list[str] | None,
+) -> dict[str, Any] | None:
+    """硬字幕直读：抽帧 → 裁字幕带 → OCR。读够了返回 transcript_result，否则 None。
+
+    失败（依赖缺失、视频里没有视频流、读到的字太少）都不算任务失败：记一行
+    日志后交回调用方，继续走语音转写。
+    """
+    set_progress(task, 3, "识别硬字幕", 22, "正在抽取画面并识别硬字幕")
+    if is_local and uploaded_path:
+        video_path = Path(uploaded_path)
+    else:
+        video_path = await video_processor.download_preview_video(
+            source_url,
+            task_id,
+            cookie,
+            should_abort=should_abort,
+            notes=notes,
+        )
+        note_api_fallback()
+    raise_if_cancel_requested(task)
+
+    loop = asyncio.get_running_loop()
+
+    def report(position: float, _total: float) -> None:
+        loop.call_soon_threadsafe(
+            set_progress,
+            task,
+            3,
+            "识别硬字幕",
+            22,
+            f"正在识别硬字幕：已扫到 {format_timestamp(position)}",
+        )
+
+    try:
+        result = await asyncio.to_thread(
+            hardsub.recognize_video,
+            video_path,
+            should_abort=should_abort,
+            progress=report,
+        )
+    except Exception as error:  # noqa: BLE001 - OCR 失败只降级，不判任务失败
+        task["logs"].append(
+            f"硬字幕识别不可用（{type(error).__name__}: {error}），将进行语音转写"
+        )
+        return None
+    raise_if_cancel_requested(task)
+
+    task["logs"].append(
+        f"硬字幕识别：采样 {result.sampled_frames} 帧，其中 {result.text_frames} 帧有文字，"
+        f"合并为 {len(result.segments)} 段 / {result.metrics.get('characters', 0)} 字"
+    )
+    if not result.accepted:
+        task["logs"].append(f"{result.reason}，将进行语音转写")
+        return None
+    task["logs"].append(
+        "已使用画面硬字幕作为转录来源（未跑语音转写）"
+    )
+    return {
+        "segments": result.segments,
+        "language": "zh",
+        "source": "hardsub_ocr",
+    }
+
+
 async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
     task = tasks[task_id]
     task["status"] = "processing"
@@ -2357,6 +2451,24 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                     "source": resolution.result.source,
                 }
             title = info["title"]
+
+        # 硬字幕直读排在平台字幕之后、语音转写之前：平台字幕最便宜，OCR 比 ASR
+        # 更接近「画面里真正写着什么」，读不够时 run_hardsub_ocr 返回 None 继续往下走。
+        if (
+            transcript_result is None
+            and request.ocr_hardsub
+            and not bili_pages_to_transcribe
+        ):
+            transcript_result = await run_hardsub_ocr(
+                task,
+                task_id,
+                is_local,
+                uploaded_path,
+                source_url or "",
+                cookie,
+                should_abort,
+                fallback_notes,
+            )
 
         raise_if_cancel_requested(task)
         retry_media_path: Path | None = None

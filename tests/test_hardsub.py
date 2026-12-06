@@ -1,0 +1,254 @@
+"""硬字幕直读：裁带/合并/门槛，以及它在流水线里的接入点。
+
+OCR 引擎本身用假实现替换：真实模型在 CI 上跑会引入 1–2 秒的模型加载和与字体
+渲染相关的抖动，而这里要验证的是「抽帧 → 裁带 → 合并 → 是否采纳」这套逻辑。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from backend import hardsub, main
+from backend.hardsub import FrameSample, crop_subtitle_band, evaluate, merge_samples
+from backend.ocr import OcrBlock
+from backend.transcript import TranscriptSegment
+
+
+def test_crop_subtitle_band_keeps_bottom_third() -> None:
+    frame = np.zeros((1000, 1920, 3), dtype=np.uint8)
+    band = crop_subtitle_band(frame)
+    assert band.shape[0] == 350  # 1000 * (1 - 0.65)
+    assert band.shape[1] == 1920
+
+
+def test_crop_subtitle_band_enforces_minimum_height() -> None:
+    frame = np.zeros((50, 320, 3), dtype=np.uint8)
+    assert crop_subtitle_band(frame).shape[0] >= hardsub.MIN_BAND_HEIGHT
+
+
+def test_join_blocks_spaces_latin_but_not_cjk() -> None:
+    assert hardsub.join_blocks(["Hello", "world"]) == "Hello world"
+    assert hardsub.join_blocks(["这是", "字幕"]) == "这是字幕"
+    assert hardsub.join_blocks([]) == ""
+
+
+def test_merge_samples_coalesces_adjacent_duplicates() -> None:
+    samples = [
+        FrameSample(0.0, "第一句话"),
+        FrameSample(2.0, "第一句话。"),
+        FrameSample(4.0, "第二句话"),
+    ]
+    merged = merge_samples(samples, interval=2.0)
+
+    assert [segment.text for segment in merged] == ["第一句话。", "第二句话"]
+    assert merged[0].start == 0.0
+    assert merged[0].end == 4.0
+    assert merged[1].end == 6.0
+
+
+def test_merge_samples_keeps_longer_variant_of_same_line() -> None:
+    samples = [FrameSample(0.0, "今天天气"), FrameSample(2.0, "今天天气不错")]
+    assert merge_samples(samples)[0].text == "今天天气不错"
+
+
+def test_merge_samples_splits_short_repeated_words() -> None:
+    # 「好」和「好的」算同一句；「好」和「谢谢」不能合并
+    merged = merge_samples([FrameSample(0.0, "好"), FrameSample(2.0, "谢谢")])
+    assert [segment.text for segment in merged] == ["好", "谢谢"]
+
+
+def test_evaluate_rejects_sparse_results() -> None:
+    accepted, metrics = evaluate(
+        [TranscriptSegment(0, 2, "只有一句")], duration=600, sampled_frames=100, text_frames=3
+    )
+    assert accepted is False
+    assert metrics["text_coverage"] == pytest.approx(0.03)
+
+
+def test_evaluate_accepts_dense_subtitles() -> None:
+    segments = [TranscriptSegment(i, i + 2, "这是一句足够长的硬字幕内容") for i in range(0, 40, 2)]
+    accepted, metrics = evaluate(segments, duration=40, sampled_frames=20, text_frames=20)
+    assert accepted is True
+    assert metrics["characters"] > hardsub.MIN_CHARACTERS
+
+
+def test_recognize_video_merges_frames_and_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [
+        (0.0, np.zeros((100, 320, 3), dtype=np.uint8)),
+        (2.0, np.zeros((100, 320, 3), dtype=np.uint8)),
+        (4.0, np.zeros((100, 320, 3), dtype=np.uint8)),
+    ]
+    texts = iter([
+        "这是第一句足够长的硬字幕内容",
+        "这是第一句足够长的硬字幕内容",
+        "接下来播放的是完全不同的一段内容",
+    ])
+
+    monkeypatch.setattr(
+        hardsub, "iter_sampled_frames", lambda *a, **k: iter(frames)
+    )
+
+    class FakeEngine:
+        def recognize(self, image, min_score=0.5):
+            return [OcrBlock(next(texts), 0.99, 0.0, 10.0)]
+
+    seen: list[float] = []
+    result = hardsub.recognize_video(
+        Path("dummy.mp4"),
+        ocr_engine=FakeEngine(),
+        progress=lambda position, _total: seen.append(position),
+    )
+
+    assert result.sampled_frames == 3
+    assert result.text_frames == 3
+    assert [segment.text for segment in result.segments] == [
+        "这是第一句足够长的硬字幕内容",
+        "接下来播放的是完全不同的一段内容",
+    ]
+    assert result.accepted is True
+    assert seen == [0.0, 2.0, 4.0]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_uses_hardsub_instead_of_asr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id = "hardsub-task"
+    media = tmp_path / task_id / "input.mp4"
+    media.parent.mkdir()
+    media.write_bytes(b"fake video bytes")
+
+    class FakeProcessor:
+        @staticmethod
+        def detect_source(*args, **kwargs):
+            return main.VideoSource.LOCAL
+
+        @staticmethod
+        async def get_video_info(url_or_path, cookie=None, allow_local=False, notes=None):
+            return {"title": "硬字幕测试", "source": "local", "duration": 120}
+
+        @staticmethod
+        async def fetch_subtitles(*args, **kwargs):
+            return None
+
+        @staticmethod
+        async def cleanup(value):
+            return None
+
+    def fake_recognize(video_path, should_abort=None, progress=None):
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
+            sampled_frames=60,
+            text_frames=60,
+            duration=120,
+            accepted=True,
+            metrics={"characters": 9},
+        )
+
+    async def forbidden_asr(*args, **kwargs):
+        raise AssertionError("硬字幕读够了就不该再跑语音转写")
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(main, "video_processor", FakeProcessor())
+    monkeypatch.setattr(main, "run_transcription", forbidden_asr)
+    monkeypatch.setattr(main.hardsub, "recognize_video", fake_recognize)
+
+    task = main.new_task(status="uploaded", task_id=task_id)
+    task.update(uploaded_file_path=str(media), uploaded_filename="硬字幕测试.mp4")
+    main.tasks[task_id] = task
+
+    await main.process_video_task(
+        task_id,
+        main.SummarizeRequest(
+            video_url=str(media),
+            output="transcript",
+            ocr_hardsub=True,
+            llm_config=main.LLMConfig(),
+        ),
+    )
+
+    finished = main.tasks[task_id]
+    assert finished["status"] == "completed", (
+        ascii(finished.get("error")), ascii(finished.get("logs")[-3:])
+    )
+    assert finished["result"]["transcript_source"] == "hardsub_ocr"
+    assert any("硬字幕识别" in log for log in finished["logs"])
+
+
+@pytest.mark.asyncio
+async def test_pipeline_falls_back_to_asr_when_hardsub_is_sparse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id = "hardsub-sparse"
+    media = tmp_path / task_id / "input.mp4"
+    media.parent.mkdir()
+    media.write_bytes(b"fake video bytes")
+
+    class FakeProcessor:
+        @staticmethod
+        def detect_source(*args, **kwargs):
+            return main.VideoSource.LOCAL
+
+        @staticmethod
+        async def get_video_info(url_or_path, cookie=None, allow_local=False, notes=None):
+            return {"title": "稀疏测试", "source": "local", "duration": 120}
+
+        @staticmethod
+        async def fetch_subtitles(*args, **kwargs):
+            return None
+
+        @staticmethod
+        async def cleanup(value):
+            return None
+
+    def sparse_recognize(video_path, should_abort=None, progress=None):
+        return hardsub.HardSubResult(
+            segments=[],
+            sampled_frames=60,
+            text_frames=0,
+            duration=120,
+            accepted=False,
+            reason="硬字幕识别结果不足（0 字，有文字的画面占 0%）",
+            metrics={"characters": 0, "text_coverage": 0.0},
+        )
+
+    async def fake_transcribe(media_path, model, use_gpu, title, cancel_event, progress_callback=None):
+        return {
+            "segments": [
+                TranscriptSegment(index, index + 6, "语音转写得到的口播内容示例")
+                for index in range(0, 120, 6)
+            ],
+            "language": "zh",
+            "model": model,
+            "requested_model": model,
+            "device": "cpu",
+            "duration": 120,
+        }
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(main, "video_processor", FakeProcessor())
+    monkeypatch.setattr(main, "run_transcription", fake_transcribe)
+    monkeypatch.setattr(main.hardsub, "recognize_video", sparse_recognize)
+
+    task = main.new_task(status="uploaded", task_id=task_id)
+    task.update(uploaded_file_path=str(media), uploaded_filename="稀疏测试.mp4")
+    main.tasks[task_id] = task
+
+    await main.process_video_task(
+        task_id,
+        main.SummarizeRequest(
+            video_url=str(media),
+            output="transcript",
+            ocr_hardsub=True,
+            llm_config=main.LLMConfig(),
+        ),
+    )
+
+    finished = main.tasks[task_id]
+    assert finished["status"] == "completed", (
+        ascii(finished.get("error")), ascii(finished.get("logs")[-3:])
+    )
+    assert finished["result"]["transcript_source"] == "faster_whisper"
+    assert any("将进行语音转写" in log for log in finished["logs"])

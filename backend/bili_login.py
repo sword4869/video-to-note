@@ -1,436 +1,290 @@
-"""B 站扫码登录：通过独立浏览器实例（CDP）获取会话 cookie。
+"""B 站扫码登录：直接走 passport 的二维码协议，二维码在本地生成。
 
-浏览器日常使用的 cookie 库无法直接读取（运行锁 + Chrome 127+ 的
-app-bound 加密），因此用独立配置启动 Edge/Chrome 并开启调试端口，
-用户扫码登录后通过 CDP 的 Storage.getCookies 直接取回明文 cookie。
+早先的实现是拉起一个独立的 Edge/Chrome（CDP）让用户扫窗口里的码。这条路在部分
+机器上不可靠：由后台服务拉起的**可见**浏览器窗口，渲染进程会崩（`_bili_profile/
+Crashpad/reports` 里留下 dump），用户只看到一片白，而后端只认「进程还活着」，
+于是一直等到超时。无头模式在同样的机器上也会让 CDP 命令超时。
 
-登录态保存在工作目录的 _bili_profile 中，同机器后续导入无需重复登录。
+现在改为纯 HTTP，全程不启动浏览器：
+
+    GET /x/passport-login/web/qrcode/generate
+        → data.url（二维码内容）+ data.qrcode_key
+    GET /x/passport-login/web/qrcode/poll?qrcode_key=…
+        → data.code: 86101 未扫码 / 86090 已扫码待确认 / 86038 二维码失效 / 0 成功
+    成功后 Set-Cookie 带 SESSDATA / bili_jct / buvid3（data.url 里是同样参数的 URL 编码版）
+
+二维码用 ``qrcode`` 在本地画成 PNG，由 ``/api/bili-login/qr`` 直接给前端显示。
+好处是：不依赖浏览器与 GPU、失败点少（只有两个 JSON 接口）、错误能直接说清楚
+（过期 / 未扫码 / 已扫码待确认）。
+
 管理器自己不留 cookie 副本；拿到 cookie 时交给构造时传入的 ``save_cookies`` 落本机
-（由 main 接成加密存储），没传就只放在会话里——扫码这条路不该每次都让用户重扫。
+（由 main 接成加密存储）。
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import os
-import shutil
-import socket
-import subprocess
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
 
-import websockets
-
-LOGIN_URL = "https://passport.bilibili.com/login"
-SESSION_TTL_SECONDS = 300
-CDP_PORT_START = 9333
-CDP_PORT_COUNT = 10
+GENERATE_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
+POLL_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
 BILI_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 )
+# 官方二维码 180 秒失效；留 5 秒余量，避免刚好在边界上还告诉用户「能扫」
+QR_TTL_SECONDS = 175
+# 前端每 2 秒轮询一次状态；后端再兜一层，避免多个标签页把它打成高频请求
+POLL_MIN_INTERVAL_SECONDS = 1.2
 
-# urllib 在 Windows 上会读注册表里的系统代理（changelog/1.4.2.md 排查 500 悬案时
-# 就记了这条）。系统代理指向一个已经僵死的本地代理进程时，连 127.0.0.1 上的 CDP
-# 都会被劫走，扫码登录于是"永远等不到 cookie"。CDP 的 HTTP 调用一律走这条
-# 明确不挂任何代理的 opener。
-def _no_proxy_opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# data.code 的口径（B 站二维码协议）
+STATE_SCANNED = 86090
+STATE_EXPIRED = 86038
+STATE_WAITING = 86101
 
+# 只认这几个；其余 cookie 由 B 站自己维护，不需要落盘
+_COOKIE_FIELDS = (
+    ("SESSDATA", "sessdata"),
+    ("bili_jct", "bili_jct"),
+    ("buvid3", "buvid3"),
+)
 
-_CDP_OPENER = _no_proxy_opener()
-
-BROWSER_PATHS = [
-    # Windows: Edge
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    # Windows: Chrome
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    # macOS: Chrome / Edge
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-]
+# 直连优先：B 站在国内，走系统代理反而容易被 Clash 规则带偏
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def find_browser() -> str | None:
-    for path in BROWSER_PATHS:
-        if os.path.isfile(path):
-            return path
-    return None
+def _request_json(url: str) -> tuple[dict[str, Any], list[str]]:
+    """请求 JSON，同时把 Set-Cookie 头带回来（登录成功时要靠它取 SESSDATA）。"""
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": BILI_USER_AGENT,
+            "Referer": "https://www.bilibili.com/",
+        },
+    )
+    try:
+        response = _DIRECT_OPENER.open(request, timeout=12)
+    except Exception:
+        # 直连失败（公司网络必须走代理之类）再退回系统代理重试一次
+        response = urllib.request.urlopen(request, timeout=12)
+    with response:
+        payload = json.loads(response.read().decode("utf-8", "replace"))
+        set_cookies = response.headers.get_all("Set-Cookie") or []
+    return payload, set_cookies
 
 
-def free_cdp_port() -> int | None:
-    for port in range(CDP_PORT_START, CDP_PORT_START + CDP_PORT_COUNT):
-        # socket() / setsockopt() 本身也可能抛（Winsock 被系统级问题拖垮时），
-        # 这里必须一起兜住：漏出去就是一次裸 500，而"没有可用端口"才是实情
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                sock.bind(("127.0.0.1", port))
-                return port
-        except OSError:
-            continue
-    return None
+def render_qr_png(content: str) -> bytes:
+    """把登录链接画成二维码 PNG。本地生成，不走任何外部服务。"""
+    import qrcode
+
+    image = qrcode.make(content)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 @dataclass
-class BiliLoginSession:
-    browser_path: str
-    profile_dir: Path
-    cdp_port: int
-    started_at: float
-    process: subprocess.Popen[Any] | None = field(default=None)
-    state: str = "waiting"  # waiting | ready | failed | timeout
-    message: str = ""
+class BiliQrSession:
+    """一次扫码会话：qrcode_key 决定查询哪个码，png 是本地画好的图片。"""
+
+    key: str
+    url: str
+    png: bytes
+    created_at: float
+    state: str = "waiting"  # waiting | ready | timeout | failed
+    message: str = "请用 B 站手机 App 扫码登录"
     cookies: dict[str, str] | None = None
     saved: bool = False
     save_error: str = ""
+    last_poll: float = 0.0
 
 
 class BiliLoginManager:
     def __init__(
         self,
-        profile_root: Path,
+        profile_root: Path | None = None,
         save_cookies: Callable[[dict[str, str]], None] | None = None,
     ) -> None:
+        # profile_root 只为兼容既有构造签名保留：扫码路径不再落浏览器 profile
         self.profile_root = profile_root
         self.save_cookies = save_cookies
-        self.session: BiliLoginSession | None = None
+        self.session: BiliQrSession | None = None
 
-    def _mark_ready(
-        self, session: BiliLoginSession, cookies: dict[str, str], message: str
-    ) -> None:
-        session.cookies = cookies
-        session.state = "ready"
-        session.message = message
-        if self.save_cookies is None:
-            return
-        # 扫一次码就得重扫一遍是群测里真实的抱怨：拿到就替用户存进本机。存失败不能把
-        # 这次登录判成失败——cookie 已经在手里，这一趟至少得在页面上可用。
-        try:
-            self.save_cookies(cookies)
-            session.saved = True
-        except Exception as exc:
-            session.save_error = str(exc)
+    # ---- 对外接口 ----
 
-    async def start(self, force: bool = False, _retry_invalid: bool = False) -> dict[str, Any]:
-        profile_dir = self.profile_root / "_bili_profile"
-        if force:
-            # 用户明确要换账号/重扫：连浏览器 profile 一起清掉，否则下一次启动
-            # 又会从同一个旧会话里把失效 cookie 读回来，扫码窗口根本不会出现。
-            self._terminate_browser()
-            await asyncio.to_thread(self._kill_profile_browsers, profile_dir)
-            await asyncio.to_thread(shutil.rmtree, profile_dir, ignore_errors=True)
-
+    async def start(self, force: bool = False) -> dict[str, Any]:
         existing = self.session
-        if not force and existing and self._alive() and existing.state != "timeout":
+        if (
+            not force
+            and existing is not None
+            and existing.state == "waiting"
+            and not self._expired(existing)
+        ):
             return self._describe()
-        self._terminate_browser()
+        try:
+            session = await asyncio.to_thread(self._generate)
+        except Exception as exc:  # noqa: BLE001 - 网络/接口异常都归为「生成失败」
+            self.session = None
+            return {
+                "ok": False,
+                "state": "failed",
+                "cookies": None,
+                "message": f"生成登录二维码失败：{exc}",
+                "has_qr": False,
+            }
+        self.session = session
+        return self._describe()
 
-        browser = await asyncio.to_thread(find_browser)
-        if not browser:
-            return {"ok": False, "error": "未找到 Edge 或 Chrome，请手动填写凭据"}
-        port = free_cdp_port()
-        if port is None:
-            return {"ok": False, "error": "没有可用的调试端口，请稍后重试"}
+    async def status(self) -> dict[str, Any]:
+        session = self.session
+        if session is None:
+            return self._describe()
+        if session.state == "ready":
+            return self._describe()
+        if self._expired(session):
+            session.state = "timeout"
+            session.message = "二维码已失效，请点「扫码登录导入」重新获取"
+            return self._describe()
+        if time.time() - session.last_poll < POLL_MIN_INTERVAL_SECONDS:
+            return self._describe()
+        session.last_poll = time.time()
+        try:
+            payload, set_cookies = await asyncio.to_thread(self._poll, session.key)
+        except Exception as exc:  # noqa: BLE001 - 轮询失败不该让会话直接死掉
+            session.message = f"状态查询失败，正在重试（{type(exc).__name__}）"
+            return self._describe()
+        return self._apply_poll(session, payload, set_cookies)
 
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        # 同一 profile 只能由一个浏览器实例持有，先清理残留进程
-        await asyncio.to_thread(self._kill_profile_browsers, profile_dir)
-        args = [
-            browser,
-            f"--user-data-dir={profile_dir}",
-            f"--remote-debugging-port={port}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            # 独立 profile 会被当成新安装，禁用同步/扩展/后台活动避免卡顿
-            "--disable-sync",
-            "--disable-extensions",
-            "--disable-component-update",
-            "--disable-background-networking",
-            "--window-size=430,700",
-            LOGIN_URL,
-        ]
-        for retry in range(2):
-            try:
-                process = subprocess.Popen(args)
-            except OSError as exc:
-                return {"ok": False, "error": f"启动浏览器失败：{exc}"}
+    async def cancel(self) -> dict[str, Any]:
+        self.session = None
+        return {"ok": True, "message": "登录会话已结束", "state": "idle", "cookies": None}
 
-            self.session = BiliLoginSession(
-                browser_path=browser,
-                profile_dir=profile_dir,
-                cdp_port=port,
-                started_at=time.time(),
-                process=process,
+    def qr_png(self) -> bytes | None:
+        session = self.session
+        if session is None or session.state != "waiting":
+            return None
+        return session.png
+
+    # ---- 内部实现 ----
+
+    @staticmethod
+    def _expired(session: BiliQrSession) -> bool:
+        return time.time() - session.created_at > QR_TTL_SECONDS
+
+    def _generate(self) -> BiliQrSession:
+        payload, _ = _request_json(GENERATE_URL)
+        if payload.get("code") != 0:
+            raise RuntimeError(
+                f"接口返回 code={payload.get('code')} {payload.get('message') or ''}".strip()
             )
-            cookies = None
-            for _ in range(30):
-                # 等待浏览器 CDP 就绪并检查是否已有登录（约 8 秒）
-                if process.poll() is not None:
-                    break
-                cookies = await self._fetch_cookies()
-                if cookies:
-                    break
-                await asyncio.sleep(0.25)
-            if cookies:
-                break
-            if process.poll() is None:
-                # 窗口还活着：用户未扫码时没有 cookie 属正常状态，绝不能重开窗口
-                break
-            if retry == 0:
-                # 仅当浏览器进程真正退出（多为残留进程锁住 profile）：清理后重试一次
-                await asyncio.to_thread(self._kill_profile_browsers, profile_dir)
-                await asyncio.sleep(1)
-        if cookies:
-            # 该浏览器配置已登录过，但 cookie 可能早已失效：先在线校验一次。
-            # 失效时清掉 profile 重新起一个干净窗口，让用户能看到二维码。
-            valid = await asyncio.to_thread(self._cookies_look_logged_in, cookies)
-            if valid is False and not _retry_invalid:
-                self._terminate_browser()
-                await asyncio.to_thread(self._kill_profile_browsers, profile_dir)
-                await asyncio.to_thread(shutil.rmtree, profile_dir, ignore_errors=True)
-                return await self.start(force=True, _retry_invalid=True)
-            if valid is False:
-                # 干净 profile 里仍读到失效 cookie：不冒充登录成功，留在当前窗口让用户重扫
-                self.session.state = "waiting"
-                self.session.message = "检测到旧的登录态已失效，请在窗口中重新扫码登录"
+        data = payload.get("data") or {}
+        key = str(data.get("qrcode_key") or "").strip()
+        url = str(data.get("url") or "").strip()
+        if not key or not url:
+            raise RuntimeError("接口没有返回二维码内容")
+        return BiliQrSession(
+            key=key,
+            url=url,
+            png=render_qr_png(url),
+            created_at=time.time(),
+        )
+
+    def _poll(self, key: str) -> tuple[dict[str, Any], list[str]]:
+        return _request_json(f"{POLL_URL}?qrcode_key={urllib.parse.quote(key)}")
+
+    def _apply_poll(
+        self,
+        session: BiliQrSession,
+        payload: dict[str, Any],
+        set_cookies: list[str],
+    ) -> dict[str, Any]:
+        if payload.get("code") != 0:
+            session.message = (
+                f"状态查询被拒绝（code={payload.get('code')} "
+                f"{payload.get('message') or ''}）".strip()
+            )
+            return self._describe()
+        data = payload.get("data") or {}
+        code = int(data.get("code") or 0)
+        if code == STATE_WAITING:
+            session.message = "请用 B 站手机 App 扫码登录"
+        elif code == STATE_SCANNED:
+            session.message = "已扫码，请在手机上确认登录"
+        elif code == STATE_EXPIRED:
+            session.state = "timeout"
+            session.message = "二维码已失效，请点「扫码登录导入」重新获取"
+        elif code == 0:
+            cookies = self._extract_cookies(payload, set_cookies)
+            if not cookies.get("sessdata"):
+                session.state = "failed"
+                session.message = "登录返回成功，但没有拿到 SESSDATA（接口口径变化？）"
                 return self._describe()
-            message = "已从上次登录恢复"
-            if valid is None:
-                message += "（未能在线校验登录态；若提示 412 请点「重新扫码（换账号）」）"
-            self._mark_ready(self.session, cookies, message)
-            asyncio.create_task(self.cancel())
+            session.cookies = cookies
+            session.state = "ready"
+            session.message = "登录成功，凭据已导入"
+            self._save(session, cookies)
+        else:
+            session.message = f"等待扫码登录（状态码 {code}）"
         return self._describe()
 
     @staticmethod
-    def _cookies_look_logged_in(cookies: dict[str, str]) -> bool | None:
-        """在线校验 cookie 是否仍是有效登录。
-
-        返回 True/False 是确定结论，None 表示无法判断（网络、代理或 B 站风控）。
-        只有 False 才值得清掉 profile：把“网断了”误判成“登录失效”会白白逼用户重扫。
-        """
-        if not cookies.get("sessdata"):
-            return False
-        names = (
-            ("SESSDATA", "sessdata"),
-            ("bili_jct", "bili_jct"),
-            ("buvid3", "buvid3"),
-            ("buvid4", "buvid4"),
-            ("b_nut", "b_nut"),
-            ("b_lsid", "b_lsid"),
+    def _extract_cookies(
+        payload: dict[str, Any], set_cookies: list[str]
+    ) -> dict[str, str]:
+        found: dict[str, str] = {}
+        # Set-Cookie 给的是原始值，优先用它
+        for header in set_cookies:
+            pair = header.split(";", 1)[0]
+            name, _, value = pair.partition("=")
+            name = name.strip()
+            for raw, field_name in _COOKIE_FIELDS:
+                if name == raw and value.strip():
+                    found[field_name] = value.strip()
+        # 成功响应里的 data.url 也带着同样参数（URL 编码），补 Set-Cookie 缺的字段
+        query = urllib.parse.parse_qs(
+            urllib.parse.urlparse(str((payload.get("data") or {}).get("url") or "")).query
         )
-        cookie_header = "; ".join(
-            f"{header}={cookies[value]}"
-            for header, value in names
-            if cookies.get(value)
-        )
-        request = urllib.request.Request(
-            "https://api.bilibili.com/x/web-interface/nav",
-            headers={
-                "User-Agent": BILI_USER_AGENT,
-                "Referer": "https://www.bilibili.com/",
-                "Cookie": cookie_header,
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=8) as response:
-                payload = json.loads(response.read().decode("utf-8", "replace"))
-        except Exception:
-            return None
-        code = payload.get("code")
-        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-        if code == 0:
-            return bool(data.get("isLogin"))
-        if code == -101:
-            return False
-        return None
+        for raw, field_name in _COOKIE_FIELDS:
+            if field_name not in found and query.get(raw):
+                found[field_name] = urllib.parse.unquote(query[raw][-1])
+        return found
 
-    def _alive(self) -> bool:
-        session = self.session
-        if not session or not session.process:
-            return False
-        return session.process.poll() is None
-
-    def _terminate_browser(self) -> None:
-        session = self.session
-        if session and session.process and session.process.poll() is None:
-            try:
-                session.process.terminate()
-            except OSError:
-                pass
-            # 仅当进程还存活时才枚举清理（PowerShell 枚举较慢，避免阻塞热路径）
-            self._kill_profile_browsers(session.profile_dir)
-        self.session = None
-
-    @staticmethod
-    def _kill_profile_browsers(profile_dir: Path) -> None:
-        """杀掉占用指定 profile 的浏览器进程（同 profile 单例，残留进程会阻塞启动）。"""
-        if os.name == "nt":
-            path_filter = f"$_.CommandLine -like '*{profile_dir}*'"
-            script = (
-                "Get-CimInstance Win32_Process | "
-                "Where-Object { ($_.Name -eq 'msedge.exe' -or $_.Name -eq 'chrome.exe') -and "
-                + path_filter
-                + " } | "
-                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-            )
-            try:
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", script],
-                    capture_output=True,
-                    timeout=15,
-                )
-            except Exception:
-                pass
+    def _save(self, session: BiliQrSession, cookies: dict[str, str]) -> None:
+        if self.save_cookies is None:
             return
-        # macOS/Linux: 按命令行匹配浏览器进程并终止
+        # 扫一次码就得重扫一遍是群测里真实的抱怨：拿到就替用户存进本机。存失败不能把
+        # 这次登录判成失败——cookie 已经在手里，这一趟至少得在页面里可用。
         try:
-            result = subprocess.run(
-                ["ps", "-axo", "pid=,command="],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except Exception:
-            return
-        marker = str(profile_dir)
-        for line in result.stdout.splitlines():
-            parts = line.strip().split(" ", 1)
-            if len(parts) != 2:
-                continue
-            pid, command = parts
-            if marker in command and ("Chrome" in command or "Edge" in command):
-                try:
-                    os.kill(int(pid), 9)
-                except (OSError, ValueError):
-                    pass
+            self.save_cookies(cookies)
+            session.saved = True
+        except Exception as exc:  # noqa: BLE001
+            session.save_error = str(exc)
+            session.message = "登录成功，但凭据没能存进本机（本次仍可用）"
 
     def _describe(self) -> dict[str, Any]:
         session = self.session
-        if not session:
+        if session is None:
             return {
                 "ok": False,
                 "state": "idle",
                 "cookies": None,
                 "message": "无进行中的登录会话",
+                "has_qr": False,
+                "saved": False,
+                "save_error": "",
             }
         return {
             "ok": True,
             "state": session.state,
             "cookies": session.cookies,
             "message": session.message,
-            "browser": os.path.basename(session.browser_path),
-            # 前端据此决定是报"已存本机，下次不用再扫"还是提醒存不下来
+            "has_qr": session.state == "waiting",
             "saved": session.saved,
             "save_error": session.save_error,
         }
-
-    async def status(self) -> dict[str, Any]:
-        session = self.session
-        if not session:
-            return self._describe()
-        if session.cookies:
-            return self._describe()
-        if not self._alive():
-            session.state = "failed"
-            session.message = "登录窗口已被关闭"
-            return self._describe()
-        if time.time() - session.started_at > SESSION_TTL_SECONDS:
-            message = f"登录超时（{SESSION_TTL_SECONDS} 秒）"
-            self._terminate_browser()
-            return {"ok": False, "state": "timeout", "cookies": None, "message": message}
-
-        try:
-            cookies = await asyncio.wait_for(self._fetch_cookies(), timeout=5)
-        except asyncio.TimeoutError:
-            return self._describe()
-        except Exception as exc:
-            session.state = "failed"
-            session.message = f"读取登录状态失败：{exc}"
-            return self._describe()
-
-        if cookies:
-            self._mark_ready(session, cookies, "登录成功")
-            asyncio.create_task(self.cancel())
-        return self._describe()
-
-    async def _fetch_cookies(self) -> dict[str, str]:
-        session = self.session
-        if not session:
-            return {}
-        try:
-            with _CDP_OPENER.open(
-                f"http://127.0.0.1:{session.cdp_port}/json/version", timeout=2
-            ) as response:
-                version = json.loads(response.read().decode("utf-8"))
-        except Exception:
-            return {}
-        cookies: list[dict[str, Any]] = []
-        try:
-            # websockets 14+ 默认跟随系统/环境代理；本机 CDP 的 ws 连接绝不能被代理劫走
-            async with websockets.connect(version["webSocketDebuggerUrl"], proxy=None) as ws:
-                await ws.send(json.dumps({"id": 1, "method": "Storage.getCookies"}))
-                while True:
-                    message = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
-                    if message.get("id") == 1:
-                        cookies = (message.get("result") or {}).get("cookies", [])
-                        break
-        except Exception:
-            return {}
-        wanted: dict[str, str] = {}
-        wanted_keys = (
-            "SESSDATA",
-            "bili_jct",
-            "buvid3",
-            "buvid4",
-            "b_nut",
-            "b_lsid",
-        )
-        for cookie in cookies:
-            domain = cookie.get("domain", "")
-            name = cookie.get("name", "")
-            if "bilibili.com" in domain and name in wanted_keys:
-                wanted[name] = cookie.get("value", "")
-        if not wanted.get("SESSDATA"):
-            return {}
-        return {
-            "sessdata": wanted.get("SESSDATA", ""),
-            "bili_jct": wanted.get("bili_jct", ""),
-            "buvid3": wanted.get("buvid3", ""),
-            "buvid4": wanted.get("buvid4", ""),
-            "b_nut": wanted.get("b_nut", ""),
-            "b_lsid": wanted.get("b_lsid", ""),
-        }
-
-    async def cancel(self) -> dict[str, Any]:
-        session = self.session
-        if not session:
-            return {"ok": True, "message": "无进行中的登录会话"}
-        process = session.process
-        if process and process.poll() is None:
-            try:
-                with _CDP_OPENER.open(
-                    f"http://127.0.0.1:{session.cdp_port}/json/version", timeout=2
-                ) as response:
-                    version = json.loads(response.read().decode("utf-8"))
-                async with websockets.connect(version["webSocketDebuggerUrl"], proxy=None) as ws:
-                    await ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
-                    await asyncio.sleep(0.3)
-            except Exception:
-                pass
-            if process.poll() is None:
-                try:
-                    process.terminate()
-                except OSError:
-                    pass
-        # 兜底：清除仍占用该 profile 的浏览器进程（避免窗口残留）
-        self._kill_profile_browsers(session.profile_dir)
-        if not session.cookies:
-            self.session = None
-        return {"ok": True, "message": "登录会话已结束"}

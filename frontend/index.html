@@ -105,7 +105,9 @@
                 <div><strong>优先读取字幕</strong><small>平台字幕可用时直接用于总结</small></div>
                 <span class="pipeline-arrow" aria-hidden="true">→</span>
                 <span class="pipeline-index fallback">2</span>
-                <div><strong>音频转写兜底</strong><small>无字幕时使用本地语音识别</small></div>
+                <div><strong>画面硬字幕（可选）</strong><small>勾选后读画面下方字幕；读不到会自动跳过</small></div>
+                <span class="pipeline-index fallback">3</span>
+                <div><strong>音频转写兜底</strong><small>无字幕或硬字幕不足时使用本地语音识别</small></div>
             </div>
             <label class="field">
                 <span>Whisper 模型</span>
@@ -128,6 +130,10 @@
                 <input type="checkbox" id="useGpu">
                 <span>启用 NVIDIA GPU 加速</span>
             </label>
+            <label class="check-field" id="ocrHardsubField">
+                <input type="checkbox" id="ocrHardsub">
+                <span>识别画面硬字幕（离线 OCR，较慢；识别不到会回退语音转写）</span>
+            </label>
             <label class="check-field" id="includeScreenshotsField">
                 <input type="checkbox" id="includeScreenshots">
                 <span>附带定时截图（会额外下载低清视频）</span>
@@ -143,10 +149,14 @@
             <p class="section-note">仅在公开访问受限时填写。扫码导入的凭据会自动加密存进本机，下次打开直接能用；手填的那份只在这次页面里有效。</p>
             <div class="bili-login-row">
                 <button id="biliLoginBtn" class="button secondary" type="button">扫码登录导入</button>
-                <button id="biliRescanBtn" class="button ghost" type="button" title="清除浏览器里的旧登录态，重新打开扫码窗口">重新扫码（换账号）</button>
+                <button id="biliRescanBtn" class="button ghost" type="button" title="作废当前二维码，重新获取一个新的">重新扫码（换账号）</button>
                 <button id="biliLoginCancelBtn" class="button ghost" type="button" hidden>取消</button>
                 <button id="biliClearSavedBtn" class="button ghost" type="button" hidden>清除本机凭据</button>
                 <span id="biliLoginStatus" class="bili-login-status"></span>
+            </div>
+            <div id="biliQrBox" class="bili-qr-box" hidden>
+                <img id="biliQrImg" alt="B 站登录二维码" width="180" height="180">
+                <small>用 B 站手机 App 扫码；二维码约 3 分钟有效，过期后点「扫码登录导入」重新获取</small>
             </div>
             <p class="section-note" id="biliSavedState" hidden></p>
             <label class="field">

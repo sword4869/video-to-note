@@ -373,6 +373,27 @@ input[type="checkbox"] {
     opacity: 0.55;
 }
 
+.bili-qr-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+}
+/* 二维码必须是白底黑码：主题的深色背景会让手机端识别率骤降 */
+.bili-qr-box img {
+    width: 180px;
+    height: 180px;
+    padding: 6px;
+    border-radius: 8px;
+    background: #ffffff;
+}
+.bili-qr-box small { color: var(--text-muted); font-size: 11px; line-height: 1.45; text-align: center; }
+
 .pipeline-note {
     display: grid;
     grid-template-columns: 22px 1fr;

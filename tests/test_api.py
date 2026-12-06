@@ -2743,129 +2743,6 @@ def test_unhandled_error_handler_survives_redaction_failure(
     assert "后端内部错误" in response.json()["detail"]
 
 
-@pytest.mark.asyncio
-async def test_bili_login_force_clears_the_browser_profile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """换账号重扫必须清掉 _bili_profile，否则旧会话会被自动导入、二维码根本不出现。"""
-    manager = bili_login.BiliLoginManager(tmp_path)
-    profile = tmp_path / "_bili_profile"
-    profile.mkdir()
-    (profile / "old-session-marker").write_text("old", encoding="utf-8")
-    monkeypatch.setattr(bili_login, "find_browser", lambda: "msedge.exe")
-    monkeypatch.setattr(bili_login, "free_cdp_port", lambda: 9333)
-    monkeypatch.setattr(manager, "_kill_profile_browsers", lambda _path: None)
-
-    async def no_sleep(_seconds: float) -> None:
-        return None
-
-    monkeypatch.setattr(bili_login.asyncio, "sleep", no_sleep)
-
-    class FakeProcess:
-        def poll(self):
-            return None
-
-        def terminate(self):
-            return None
-
-    monkeypatch.setattr(bili_login.subprocess, "Popen", lambda _args: FakeProcess())
-
-    async def no_cookies() -> dict[str, str]:
-        return {}
-
-    manager._fetch_cookies = no_cookies
-    result = await manager.start(force=True)
-
-    assert result["state"] == "waiting"
-    assert not (profile / "old-session-marker").exists()
-    manager._terminate_browser()
-
-
-@pytest.mark.asyncio
-async def test_bili_login_discards_an_expired_restored_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """旧 profile 里的 SESSDATA 已失效时不能直接“恢复成功”，要换成干净窗口让用户重扫。"""
-    manager = bili_login.BiliLoginManager(tmp_path)
-    profile = tmp_path / "_bili_profile"
-    profile.mkdir()
-    (profile / "old-session-marker").write_text("old", encoding="utf-8")
-    monkeypatch.setattr(bili_login, "find_browser", lambda: "msedge.exe")
-    monkeypatch.setattr(bili_login, "free_cdp_port", lambda: 9333)
-    monkeypatch.setattr(manager, "_kill_profile_browsers", lambda _path: None)
-    monkeypatch.setattr(manager, "_cookies_look_logged_in", lambda _cookies: False)
-
-    async def no_sleep(_seconds: float) -> None:
-        return None
-
-    monkeypatch.setattr(bili_login.asyncio, "sleep", no_sleep)
-
-    class FakeProcess:
-        def poll(self):
-            return None
-
-        def terminate(self):
-            return None
-
-    monkeypatch.setattr(bili_login.subprocess, "Popen", lambda _args: FakeProcess())
-    calls = {"count": 0}
-
-    async def stale_once() -> dict[str, str]:
-        calls["count"] += 1
-        if calls["count"] == 1:
-            return {"sessdata": "expired", "bili_jct": "j", "buvid3": "b"}
-        return {}
-
-    manager._fetch_cookies = stale_once
-    result = await manager.start()
-
-    assert result["state"] == "waiting"
-    assert result["cookies"] is None
-    assert not (profile / "old-session-marker").exists()
-    manager._terminate_browser()
-
-
-def test_bili_login_cookie_validation_distinguishes_expired_and_network(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class FakeResponse:
-        def __init__(self, payload: dict):
-            self.payload = json.dumps(payload).encode("utf-8")
-
-        def read(self):
-            return self.payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-    def fake_urlopen(_request, timeout):  # noqa: ANN001
-        return FakeResponse({"code": -101, "data": {"isLogin": False}})
-
-    monkeypatch.setattr(bili_login.urllib.request, "urlopen", fake_urlopen)
-    assert bili_login.BiliLoginManager._cookies_look_logged_in(
-        {"sessdata": "expired"}
-    ) is False
-
-    def fake_logged_in(_request, timeout):  # noqa: ANN001
-        return FakeResponse({"code": 0, "data": {"isLogin": True}})
-
-    monkeypatch.setattr(bili_login.urllib.request, "urlopen", fake_logged_in)
-    assert bili_login.BiliLoginManager._cookies_look_logged_in(
-        {"sessdata": "valid"}
-    ) is True
-
-    def fake_network_error(_request, timeout):  # noqa: ANN001
-        raise RuntimeError("proxy down")
-
-    monkeypatch.setattr(bili_login.urllib.request, "urlopen", fake_network_error)
-    assert bili_login.BiliLoginManager._cookies_look_logged_in(
-        {"sessdata": "unknown"}
-    ) is None
-
-
 def test_bili_login_start_accepts_force(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[bool] = []
 
@@ -2881,68 +2758,14 @@ def test_bili_login_start_accepts_force(monkeypatch: pytest.MonkeyPatch) -> None
     assert calls == [False, True]
 
 
-def test_scanned_bili_cookies_are_saved_on_the_machine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """扫码成功必须顺手落本机：以前网页端从来没有这一步，用户每次开页面都得重扫一遍。
-
-    存不上也不该把这次登录判失败——cookie 已经在手里，至少这一趟在页面上要能用。
-    """
-    manager = bili_login.BiliLoginManager(
-        tmp_path, save_cookies=main.save_scanned_bili_credentials
-    )
-    monkeypatch.setattr(main, "config_store", ConfigStore(tmp_path))
-    session = bili_login.BiliLoginSession(
-        browser_path="msedge.exe",
-        profile_dir=tmp_path / "_bili_profile",
-        cdp_port=9333,
-        started_at=time.time(),
-    )
-    manager.session = session
-
-    manager._mark_ready(
-        session,
-        {"sessdata": "abcdefghijklmnop1234", "bili_jct": "j1", "buvid3": "b1"},
-        "登录成功",
-    )
-
-    assert session.state == "ready" and session.saved is True
-    status = TestClient(main.app).get("/api/bili-credentials").json()
-    assert ConfigStore(tmp_path).load_bili_credentials() == {
-        "sessdata": "abcdefghijklmnop1234",
-        "bili_jct": "j1",
-        "buvid3": "b1",
-    }
-    # 状态视图只给掩码、全程不解密（换机器解不开时这个端点仍然有得报）
-    assert "abcdefghijklmnop1234" not in json.dumps(status)
-    assert status["saved"] is True and status["sessdata_masked"]
-
-    def broken(_cookies: dict[str, str]) -> None:
-        raise RuntimeError("本机加密不可用")
-
-    failing = bili_login.BiliLoginManager(tmp_path, save_cookies=broken)
-    late = bili_login.BiliLoginSession(
-        browser_path="msedge.exe",
-        profile_dir=tmp_path / "_bili_profile",
-        cdp_port=9334,
-        started_at=time.time(),
-    )
-    failing.session = late
-    failing._mark_ready(late, {"sessdata": "s2"}, "登录成功")
-
-    assert late.state == "ready" and late.cookies == {"sessdata": "s2"}
-    assert late.saved is False and "加密" in late.save_error
-
-
 def test_free_cdp_port_survives_winsock_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Winsock 被系统级问题拖垮时返回"没有可用端口"，而不是把裸 OSError 漏成 500。"""
 
     def boom(*args, **kwargs):
         raise OSError("Winsock 不可用")
 
-    for module in (bili_login, douyin_login):
-        monkeypatch.setattr(module.socket, "socket", boom)
-        assert module.free_cdp_port() is None
+    monkeypatch.setattr(douyin_login.socket, "socket", boom)
+    assert douyin_login.free_cdp_port() is None
 
 
 def test_cdp_openers_bypass_system_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2953,14 +2776,20 @@ def test_cdp_openers_bypass_system_proxy(monkeypatch: pytest.MonkeyPatch) -> Non
     构建方式则无论 handlers 里有没有 ProxyHandler，代理表都是空的。
     """
     monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": "http://127.0.0.1:9"})
-    for module in (bili_login, douyin_login):
-        opener = module._no_proxy_opener()
-        proxy_handlers = [
-            handler
-            for handler in opener.handlers
-            if isinstance(handler, urllib.request.ProxyHandler)
-        ]
-        assert all(handler.proxies == {} for handler in proxy_handlers)
+    opener = douyin_login._no_proxy_opener()
+    proxy_handlers = [
+        handler
+        for handler in opener.handlers
+        if isinstance(handler, urllib.request.ProxyHandler)
+    ]
+    assert all(handler.proxies == {} for handler in proxy_handlers)
+    # B 站扫码改走纯 HTTP：直连 opener 同样不能吃进系统代理
+    bili_handlers = [
+        handler
+        for handler in bili_login._DIRECT_OPENER.handlers
+        if isinstance(handler, urllib.request.ProxyHandler)
+    ]
+    assert all(handler.proxies == {} for handler in bili_handlers)
 
 
 def test_update_check_endpoint_reports_newer_release(monkeypatch: pytest.MonkeyPatch) -> None:

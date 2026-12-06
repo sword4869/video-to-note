@@ -4,11 +4,15 @@ python-multipart>=0.0.9,<1
 yt-dlp>=2026.7.4
 faster-whisper>=1.2,<2
 sherpa-onnx>=1.13,<2
+# 硬字幕直读（画面 OCR）：PP-OCR 的 ONNX 推理，纯 CPU 离线
+rapidocr-onnxruntime>=1.4,<2
 openai>=1.68,<3
 python-dotenv>=1,<2
 aiofiles>=24,<25
 av>=13,<17
 Pillow>=10,<13
+# B 站扫码登录：本地把登录链接画成二维码，不启动浏览器
+qrcode>=7,<9
 python-docx>=1.1,<2
 pystray>=0.19,<1
 mcp>=1.0,<2
