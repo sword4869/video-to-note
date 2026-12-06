@@ -89,6 +89,7 @@ from .transcript import (
     segments_to_srt,
     transcript_quality,
 )
+from .subtitle_sources import format_page_nums, resolve_subtitles
 from .video_processor import (
     FRAMES_DIR_NAME,
     VideoProcessor,
@@ -2197,12 +2198,6 @@ async def delete_task(task_id: str) -> dict[str, bool]:
     return {"deleted": True}
 
 
-def _format_page_nums(pages) -> str:
-    """把分 P 对象 / 页码列表格式化为 “1、2、3”。"""
-    nums = sorted(int(page.page if hasattr(page, "page") else page) for page in pages)
-    return "、".join(str(num) for num in nums)
-
-
 def append_asr_notes(task: dict[str, Any], whisper_result: dict[str, Any]) -> None:
     """转写阶段的降级说明与耗时入日志（单文件与 B 站多分 P 共用）。"""
     note = whisper_result.get("fallback_note")
@@ -2288,6 +2283,8 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
         reused_transcript = load_transcript_result(transcript_dir) if transcript_dir else None
         transcript_result = None if request.retranscribe else reused_transcript
         bili_pages_to_transcribe: list = []
+        bili_pages: tuple = ()
+        bili_subtitle_by_page: dict = {}
 
         if reused_transcript:
             set_progress(task, 1, "恢复任务信息", 8, "正在读取已有任务信息")
@@ -2327,87 +2324,38 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                 )
         elif request.prefer_subtitles and not is_local:
             set_progress(task, 2, "查找平台字幕", 16, "正在查找平台字幕")
-            subtitle = await video_processor.fetch_subtitles(source_url or "", info, cookie)
-            if subtitle:
+            # 平台差异收敛在 subtitle_sources 里：通用轨 → B 站 AI 字幕 → 显式无字幕。
+            resolution = await resolve_subtitles(
+                video_processor,
+                source_url or "",
+                info,
+                cookie,
+                only_pages=request.bilibili_pages or None,
+            )
+            task["logs"].extend(resolution.logs)
+            if resolution.title:
+                info["title"] = resolution.title
+            if resolution.pages:
+                info["duration"] = sum(
+                    page.duration for page in resolution.pages
+                ) or info.get("duration")
+            if resolution.total_pages > 1:
+                # 记下了本次覆盖哪几个分 P，产物文件名才带得出 P 号与分 P 名
+                info["bili_pages"] = [
+                    {"page": page.page, "part": page.part}
+                    for page in resolution.pages
+                ]
+                info["bili_total_pages"] = resolution.total_pages
+                update_task_manifest(task_id, info)
+            bili_pages = tuple(resolution.pages)
+            bili_subtitle_by_page = dict(resolution.subtitle_by_page)
+            bili_pages_to_transcribe = list(resolution.pages_to_transcribe)
+            if resolution.result is not None:
                 transcript_result = {
-                    "segments": subtitle.segments,
-                    "language": subtitle.language,
-                    "source": subtitle.source,
+                    "segments": resolution.result.segments,
+                    "language": resolution.result.language,
+                    "source": resolution.result.source,
                 }
-                task["logs"].append(
-                    f"已使用平台字幕：{subtitle.language}，共 {len(subtitle.segments)} 段"
-                )
-            else:
-                is_bilibili = (
-                    video_processor.detect_source(source_url or "")
-                    == VideoSource.BILIBILI
-                )
-                subtitle_outcome = (
-                    await video_processor.fetch_bilibili_subtitles(
-                        source_url or "", cookie, only_pages=request.bilibili_pages or None
-                    )
-                    if is_bilibili
-                    else None
-                )
-                if subtitle_outcome is not None:
-                    bili_pages_to_transcribe = list(subtitle_outcome.pages_to_transcribe)
-                    if subtitle_outcome.title:
-                        info["title"] = subtitle_outcome.title
-                    if subtitle_outcome.pages:
-                        info["duration"] = sum(
-                            page.duration for page in subtitle_outcome.pages
-                        ) or info.get("duration")
-                    if subtitle_outcome.total_pages > 1:
-                        # 记下了本次覆盖哪几个分 P，产物文件名才带得出 P 号与分 P 名
-                        info["bili_pages"] = [
-                            {"page": page.page, "part": page.part}
-                            for page in subtitle_outcome.pages
-                        ]
-                        info["bili_total_pages"] = subtitle_outcome.total_pages
-                        task["logs"].append(
-                            f"检测到 B 站分 P 视频：共 {subtitle_outcome.total_pages} 个分 P，"
-                            f"本次处理 {_format_page_nums(subtitle_outcome.pages)}"
-                        )
-                        update_task_manifest(task_id, info)
-                if subtitle_outcome is not None and subtitle_outcome.result:
-                    transcript_result = {
-                        "segments": subtitle_outcome.result.segments,
-                        "language": subtitle_outcome.result.language,
-                        "source": subtitle_outcome.result.source,
-                    }
-                    task["logs"].append(
-                        f"已使用 B 站 AI 字幕：{subtitle_outcome.result.language}，"
-                        f"共 {len(subtitle_outcome.result.segments)} 段"
-                    )
-                    if bili_pages_to_transcribe:
-                        task["logs"].append(
-                            "分 P "
-                            f"{_format_page_nums(bili_pages_to_transcribe)}"
-                            " 无 AI 字幕，将通过语音转写补齐"
-                        )
-                elif subtitle_outcome is not None:
-                    reason = subtitle_outcome.reason
-                    if reason == "credentials_missing":
-                        task["logs"].append(
-                            "未读取到可用的 B 站字幕轨；AI 字幕需要填写当前账号的 "
-                            "SESSDATA 等访问凭据"
-                        )
-                    elif reason == "no_track":
-                        task["logs"].append(
-                            "当前账号已登录，但该视频没有可用的 AI 字幕轨"
-                        )
-                    elif reason == "error":
-                        task["logs"].append(
-                            "读取 B 站 AI 字幕失败（网络或接口异常，"
-                            f"{subtitle_outcome.detail}）"
-                        )
-                    elif reason == "empty":
-                        task["logs"].append("B 站字幕轨存在但内容为空")
-                    if bili_pages_to_transcribe:
-                        task["logs"].append(
-                            f"分 P {_format_page_nums(bili_pages_to_transcribe)} 将通过语音转写"
-                        )
-                    task["logs"].append("未找到可用平台字幕，将进行语音转写")
             title = info["title"]
 
         raise_if_cancel_requested(task)
@@ -2467,10 +2415,10 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                             f"所选 Whisper {whisper_result['requested_model']} 未缓存或无法加载，"
                             f"已自动降级为本机缓存的 {whisper_result['model']}"
                         )
-                if subtitle_outcome is not None and subtitle_outcome.pages:
+                if bili_pages:
                     merged_segments, language = merge_bilibili_pages(
-                        subtitle_outcome.pages,
-                        dict(subtitle_outcome.subtitle_by_page),
+                        bili_pages,
+                        bili_subtitle_by_page,
                         whisper_by_page,
                     )
                 else:
@@ -3125,7 +3073,7 @@ def download_stem(title: str, meta: dict[str, Any], output: str = "note") -> str
             part = str(page.get("part") or "").strip()
             suffix = f"【P{page.get('page')} {part}】" if part else f"【P{page.get('page')}】"
         elif len(pages) < total:
-            suffix = f"【P{_format_page_nums([int(page['page']) for page in pages])}】"
+            suffix = f"【P{format_page_nums([int(page['page']) for page in pages])}】"
     if output == "transcript":
         suffix += "【转录】"
     if suffix and len(base) + len(suffix) > SAFE_NAME_LIMIT:
