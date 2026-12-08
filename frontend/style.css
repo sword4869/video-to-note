@@ -417,6 +417,8 @@ input[type="checkbox"] {
     font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .pipeline-index.fallback { background: var(--blue-soft); color: var(--blue); }
+/* 关掉「原生字幕」时把第 1 步压暗：让用户一眼看出这条链路这次不走字幕 */
+.pipeline-note .is-off { opacity: 0.45; }
 .pipeline-arrow { display: none; }
 
 .sidebar-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 20px 4px 0; }
@@ -626,6 +628,11 @@ input[type="checkbox"] {
 .result-panel, .result-heading, .result-actions { min-width: 0; }
 .result-heading { align-items: flex-end; }
 .result-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+/* 时间轴始终显示，但不参与文本选中：Ctrl+A / 拖选 / 复制都不会带上它。
+   这样预览可读，复制出去的是纯文本；要连时间戳一起复制就打开右上角开关。 */
+.transcript-line time { user-select: none; -webkit-user-select: none; }
+/* 时间轴开关混在按钮行里：去掉表单里的上边距，否则和按钮对不齐 */
+.result-actions .timeline-toggle { margin-top: 0; gap: 6px; font-size: 12px; color: var(--text-muted); }
 .result-actions select { width: auto; min-width: 170px; }
 .output-notice { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin: -4px 0 14px; color: var(--text-muted); font-size: 12px; }
 .output-notice code { min-width: 0; overflow-wrap: anywhere; color: var(--green); }
@@ -720,6 +727,7 @@ input[type="checkbox"] {
     .result-actions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .result-actions #regenerateBtn { width: 100%; grid-column: 1 / -1; }
     .result-actions #copyNoteBtn, .result-actions #downloadMdBtn { width: 100%; }
+    .result-actions .timeline-toggle { grid-column: 1 / -1; }
     .result-actions #imageLayoutSelect, .result-actions #downloadMdBtn { grid-column: 1 / -1; }
     .result-actions select { width: 100%; min-width: 0; }
 }

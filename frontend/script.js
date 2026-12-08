@@ -292,6 +292,7 @@ function bindEvents() {
     bindListener('cancelTaskBtn', 'click', cancelCurrentTask);
     bindListener('downloadMdBtn', 'click', downloadSummary);
     bindListener('copyNoteBtn', 'click', copyFullNote);
+    bindListener('showTranscriptTimeline', 'change', handleTranscriptTimelineChange);
     bindListener('formatSelect', 'change', toggleImageLayout);
     bindListener('refreshRecentTasksBtn', 'click', () => loadRecentTasks());
     const recentTaskList = byId('recentTaskList');
@@ -636,6 +637,8 @@ function removeLegacySecrets() {
 
 const GLOBAL_PREF_KEYS = [
     'whisper_model',
+    'prefer_subtitles',
+    'show_transcript_timeline',
     'screenshot_interval',
     'include_screenshots',
     'use_gpu',
@@ -659,6 +662,9 @@ function defaultPrefs() {
         confirmations: { whisper_download: {} },
         global: {
             whisper_model: 'base',
+            prefer_subtitles: true,
+            // 字幕稿默认不带时间轴：复制出去就是能直接用的纯文本
+            show_transcript_timeline: false,
             screenshot_interval: '10',
             include_screenshots: false,
             ocr_hardsub: false,
@@ -792,6 +798,7 @@ function migrateLegacyPrefs() {
     });
     next.global.include_screenshots = next.global.include_screenshots === 'true';
     next.global.ocr_hardsub = next.global.ocr_hardsub === 'true';
+    next.global.prefer_subtitles = next.global.prefer_subtitles !== 'false';
     next.global.use_gpu = next.global.use_gpu === 'true';
     // 「最大」这一档已从界面上去掉（实测对笔记任务是净伤害，见后端 generate_summary 那条）；
     // 存过它的旧偏好按「质量」处理，不要静默变成"自动"
@@ -949,6 +956,10 @@ function applyPreferencesToForm() {
     byId('screenshotInterval').value = prefs.global.screenshot_interval;
     byId('includeScreenshots').checked = prefs.global.include_screenshots === true;
     byId('ocrHardsub').checked = prefs.global.ocr_hardsub === true;
+    // 没存过这一项的旧偏好按「开」处理：默认行为与历史版本一致
+    byId('preferSubtitles').checked = prefs.global.prefer_subtitles !== false;
+    byId('showTranscriptTimeline').checked = prefs.global.show_transcript_timeline === true;
+    applyPreferSubtitlesHint();
     byId('useGpu').checked = prefs.global.use_gpu === true;
     byId('summaryStyle').value = prefs.global.summary_style;
     // 存过「最大」的旧偏好落到「质量」而不是被判成非法值退回 auto：
@@ -998,6 +1009,9 @@ function persistGlobals() {
     values.screenshot_interval = byId('screenshotInterval').value;
     values.include_screenshots = byId('includeScreenshots').checked;
     values.ocr_hardsub = byId('ocrHardsub').checked;
+    values.prefer_subtitles = byId('preferSubtitles').checked;
+    values.show_transcript_timeline = byId('showTranscriptTimeline').checked;
+    applyPreferSubtitlesHint();
     values.use_gpu = byId('useGpu').checked;
     values.summary_style = byId('summaryStyle').value;
     values.reasoning_effort = byId('reasoningEffort').value;
@@ -1025,7 +1039,7 @@ function handleModelChange() {
 // 改动即记住：曾经只有点「保存偏好」才落盘，正常提交不保存，
 // 于是重开页面必然弹回默认档案。
 function bindPreferenceAutoSave() {
-    ['whisperModel', 'summaryStyle', 'reasoningEffort', 'includeScreenshots', 'useGpu', 'ocrHardsub']
+    ['whisperModel', 'summaryStyle', 'reasoningEffort', 'includeScreenshots', 'useGpu', 'ocrHardsub', 'preferSubtitles']
         .forEach((id) => bindListener(id, 'change', persistGlobals));
     document.querySelectorAll('input[name="processingMode"]').forEach((input) => {
         input.addEventListener('change', persistGlobals);
@@ -2587,13 +2601,22 @@ function validationError(message) {
     return null;
 }
 
+// 关掉原生字幕后，流水线第 1 步这次不会执行：压暗它，别让用户以为还在查字幕
+function applyPreferSubtitlesHint() {
+    const enabled = byId('preferSubtitles') ? byId('preferSubtitles').checked : true;
+    ['pipelineSubtitleIndex', 'pipelineSubtitleStep'].forEach((id) => {
+        const element = byId(id);
+        if (element) element.classList.toggle('is-off', !enabled);
+    });
+}
+
 function buildSummarizeConfig(
     videoUrl, uploadTaskId, resumeTaskId = null, forceRestart = false, transcriptOnly = false,
     retranscribe = false
 ) {
     const config = {
         video_url: videoUrl,
-        prefer_subtitles: true,
+        prefer_subtitles: byId('preferSubtitles').checked,
         whisper_model: byId('whisperModel').value,
         use_gpu: byId('useGpu').checked,
         processing_mode: forceRestart ? 'restart' : 'reuse'
@@ -2794,6 +2817,8 @@ function setTranscriptTaskView(on) {
     byId('progressArea').classList.toggle('transcript-mode', isTranscriptTask);
     byId('resultTitle').textContent = isTranscriptTask ? '字幕稿（带时间轴）' : '视频笔记';
     byId('copyNoteBtn').textContent = isTranscriptTask ? '复制字幕稿' : '复制笔记';
+    const timelineField = byId('transcriptTimelineField');
+    if (timelineField) timelineField.hidden = !isTranscriptTask;
     byId('regenerateBtn').textContent = isTranscriptTask ? '基于字幕稿生成笔记' : '基于转录重新生成';
 }
 
@@ -3356,9 +3381,31 @@ function toggleImageLayout() {
     byId('imageLayoutSelect').hidden = byId('formatSelect').value !== 'png';
 }
 
+// 收起时间轴时复制出去的是纯文本：去掉行首 [00:02-00:04] 与那句标题
+function stripTranscriptTimestamps(text) {
+    return String(text)
+        .replace(/^# 带时间戳转录\s*$/m, '# 转录正文')
+        .replace(/^\[[^\]]+\]\s*/gm, '');
+}
+
+function transcriptTimelineVisible() {
+    const box = byId('showTranscriptTimeline');
+    return Boolean(box && box.checked);
+}
+
+function handleTranscriptTimelineChange() {
+    // 时间轴一直在屏幕上；这个开关只决定复制时带不带它
+    prefs.global.show_transcript_timeline = transcriptTimelineVisible();
+    persistPrefs();
+}
+
 async function copyFullNote() {
     if (!currentMarkdown) return validationError('没有可复制的笔记');
-    await copyTextToClipboard(currentMarkdown, '完整笔记已复制');
+    const clean = isTranscriptTask && !transcriptTimelineVisible();
+    await copyTextToClipboard(
+        clean ? stripTranscriptTimestamps(currentMarkdown) : currentMarkdown,
+        clean ? '字幕稿已复制（不含时间轴）' : (isTranscriptTask ? '字幕稿已复制' : '完整笔记已复制')
+    );
 }
 
 function copyTextFallback(value) {
