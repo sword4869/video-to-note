@@ -1032,6 +1032,8 @@ async def list_recent_tasks() -> dict[str, list[dict[str, Any]]]:
                 "created_at": task.get("created_at"),
                 "finished_at": task.get("finished_at"),
                 "elapsed_seconds": task_elapsed_seconds(task),
+                # 这次走的是哪条流程（平台字幕 / B 站 AI 字幕 / 画面 OCR / 语音转写…）
+                "transcript_source": result.get("transcript_source"),
             }
         )
     return {"tasks": summaries}
@@ -2222,6 +2224,60 @@ async def delete_task(task_id: str) -> dict[str, bool]:
     return {"deleted": True}
 
 
+# 转录来源 → 运行记录里的说法。前端「最近任务」另有一份更短的，这里以日志可读性优先。
+TRANSCRIPT_SOURCE_LABELS = {
+    "platform_subtitle": "平台字幕",
+    "platform_auto_caption": "平台自动字幕",
+    "bilibili_ai_subtitle": "B 站 AI 字幕",
+    "bilibili_multi_page": "B 站分 P 合并",
+    "hardsub_ocr": "画面硬字幕（离线 OCR）",
+    "faster_whisper": "本地语音转写",
+    "paraformer": "本地语音转写（Paraformer）",
+    "subtitle_import": "导入的字幕文件",
+}
+# 这些来源根本没跑 ASR：日志里补一句，免得用户以为转写也在后台跑过
+_NO_ASR_SOURCES = {
+    "platform_subtitle",
+    "platform_auto_caption",
+    "bilibili_ai_subtitle",
+    "hardsub_ocr",
+    "subtitle_import",
+}
+
+
+def describe_pipeline_plan(request: "SummarizeRequest", is_local: bool) -> str:
+    """这次任务准备按什么顺序找文本。任务一开始就写进运行记录，别让人等到结束。"""
+    steps: list[str] = []
+    if not is_local and request.prefer_subtitles:
+        steps.append("原生字幕")
+    if request.ocr_hardsub:
+        steps.append("画面硬字幕")
+    steps.append("语音转写")
+    return "本次流程：" + " → ".join(steps) + "（按顺序尝试，先拿到的为准）"
+
+
+def transcript_source_label(source: str | None) -> str:
+    if not source:
+        return "未知来源"
+    return TRANSCRIPT_SOURCE_LABELS.get(source, source)
+
+
+def append_transcript_source_log(
+    task: dict[str, Any], transcript_result: dict[str, Any]
+) -> None:
+    """在运行记录里即时写明这次走的是哪条流程。
+
+    用户不必回看前面十几行日志去推断「到底用了字幕还是转写」——解析一完成就落一行。
+    """
+    source = str(transcript_result.get("source") or "")
+    label = transcript_source_label(source)
+    if source == "bilibili_multi_page":
+        label += "（有字幕的分 P 用字幕，其余用转写）"
+    elif source in _NO_ASR_SOURCES:
+        label += "（未跑本地语音转写）"
+    task["logs"].append(f"本次转录来源：{label}")
+
+
 def append_asr_notes(task: dict[str, Any], whisper_result: dict[str, Any]) -> None:
     """转写阶段的降级说明与耗时入日志（单文件与 B 站多分 P 共用）。"""
     note = whisper_result.get("fallback_note")
@@ -2424,6 +2480,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
         task["logs"].append(f"标题：{title}")
         if info.get("duration"):
             task["logs"].append(f"时长：{format_duration(info['duration'])}")
+        task["logs"].append(describe_pipeline_plan(request, is_local))
 
         if transcript_result:
             set_progress(task, 4, "复用转录", 48, "已读取已有转录，跳过字幕、音频和 Whisper")
@@ -2637,6 +2694,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                         f"已自动降级为本机缓存的 {whisper_result['model']}"
                     )
 
+        append_transcript_source_log(task, transcript_result)
         segments: list[TranscriptSegment] = transcript_result["segments"]
         if not segments:
             raise RuntimeError("没有从视频中获得可总结的文字")

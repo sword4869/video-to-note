@@ -31,7 +31,7 @@ from .video_processor import (
 
 # 所有来源都没拿到字幕时的收尾提示。以前只有 B 站分支会打印，YouTube / 抖音
 # 无声无息地掉进语音转写；统一后「为什么在转写」在任何平台都有一行依据。
-UNRESOLVED_LOG = "未找到可用平台字幕，将进行语音转写"
+UNRESOLVED_LOG = "未找到可用的平台字幕"
 
 
 def format_page_nums(pages: Sequence[Any]) -> str:

@@ -3253,3 +3253,135 @@ def test_previous_bili_pages_returns_latest_explicit_selection(
         encoding="utf-8",
     )
     assert main.previous_bili_pages("https://www.bilibili.com/video/BV1ab") is None
+
+
+@pytest.mark.asyncio
+async def test_pipeline_skips_platform_subtitles_when_the_switch_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """界面上的「使用平台原生字幕」关掉后，整条字幕链路都不该再被碰（含 B 站 AI 字幕）。"""
+    task_id = "subtitles-off"
+    (tmp_path / task_id).mkdir()
+    calls = {"subtitles": 0, "asr": 0}
+
+    class FakeProcessor:
+        @staticmethod
+        def detect_source(*args, **kwargs):
+            return main.VideoSource.BILIBILI
+
+        @staticmethod
+        async def get_video_info(*args, **kwargs):
+            return {"title": "关掉字幕", "source": "bilibili", "duration": 12}
+
+        @staticmethod
+        async def fetch_subtitles(*args, **kwargs):
+            calls["subtitles"] += 1
+            return None
+
+        @staticmethod
+        async def fetch_bilibili_subtitles(*args, **kwargs):
+            raise AssertionError("prefer_subtitles=False 时不应再查 B 站 AI 字幕")
+
+        @staticmethod
+        async def download_audio(url, task_id, cookie=None, **kwargs):
+            path = tmp_path / task_id / "audio.m4a"
+            path.write_bytes(b"audio")
+            return path
+
+        @staticmethod
+        async def cleanup(value):
+            return None
+
+    async def fake_transcribe(
+        media_path, model_name, use_gpu, title, cancel_event, progress_callback=None
+    ):
+        calls["asr"] += 1
+        return {
+            "segments": [
+                TranscriptSegment(0, 6, "这是一段用来通过质量检查的口播内容"),
+                TranscriptSegment(6, 12, "这是第二段用来通过质量检查的内容"),
+            ],
+            "language": "zh",
+            "model": model_name,
+            "requested_model": model_name,
+            "device": "cpu",
+            "duration": 12,
+        }
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(main, "video_processor", FakeProcessor())
+    monkeypatch.setattr(main, "run_transcription", fake_transcribe)
+
+    main.tasks[task_id] = main.new_task(status="running", task_id=task_id)
+    await main.process_video_task(
+        task_id,
+        main.SummarizeRequest(
+            video_url="https://www.bilibili.com/video/BV1xx411c7mD",
+            output="transcript",
+            prefer_subtitles=False,
+            llm_config=main.LLMConfig(),
+        ),
+    )
+
+    finished = main.tasks[task_id]
+    assert finished["status"] == "completed", finished.get("error")
+    assert calls["subtitles"] == 0
+    assert calls["asr"] == 1
+    assert finished["result"]["transcript_source"] == "faster_whisper"
+
+
+def test_recent_tasks_report_which_flow_produced_the_transcript() -> None:
+    """「最近任务」要能看出这次走的是平台字幕、画面 OCR 还是语音转写。"""
+    task_id = "source-in-history"
+    task = main.new_task(status="completed", task_id=task_id)
+    task.update(
+        output="note",
+        result={"title": "来源测试", "transcript_source": "bilibili_ai_subtitle"},
+    )
+    task["_origin"] = "web"
+    main.tasks[task_id] = task
+    try:
+        body = TestClient(main.app).get("/api/tasks").json()
+        row = next(item for item in body["tasks"] if item["task_id"] == task_id)
+        assert row["transcript_source"] == "bilibili_ai_subtitle"
+    finally:
+        main.tasks.pop(task_id, None)
+
+
+def test_run_log_names_the_transcript_source_immediately() -> None:
+    """解析一完成就在运行记录里写明走的哪条流程，而不是让人回看前面十几行推断。"""
+    task = main.new_task()
+    main.append_transcript_source_log(task, {"source": "bilibili_ai_subtitle"})
+    main.append_transcript_source_log(task, {"source": "hardsub_ocr"})
+    main.append_transcript_source_log(task, {"source": "bilibili_multi_page"})
+    main.append_transcript_source_log(task, {"source": "faster_whisper"})
+    main.append_transcript_source_log(task, {"source": "unknown_future_source"})
+
+    assert task["logs"] == [
+        "本次转录来源：B 站 AI 字幕（未跑本地语音转写）",
+        "本次转录来源：画面硬字幕（离线 OCR）（未跑本地语音转写）",
+        "本次转录来源：B 站分 P 合并（有字幕的分 P 用字幕，其余用转写）",
+        "本次转录来源：本地语音转写",
+        # 将来新增来源时退化成原样输出，不会把日志吞掉
+        "本次转录来源：unknown_future_source",
+    ]
+
+
+def test_pipeline_plan_lists_only_the_enabled_steps() -> None:
+    """任务一开始就要能看出这次准备走哪几步（按开关组合变化）。"""
+
+    def plan(**kwargs) -> str:
+        request = main.SummarizeRequest(video_url="u", llm_config=main.LLMConfig(), **kwargs)
+        return main.describe_pipeline_plan(request, kwargs.pop("is_local", False))
+
+    assert plan() == "本次流程：原生字幕 → 语音转写（按顺序尝试，先拿到的为准）"
+    assert plan(ocr_hardsub=True) == (
+        "本次流程：原生字幕 → 画面硬字幕 → 语音转写（按顺序尝试，先拿到的为准）"
+    )
+    assert plan(ocr_hardsub=True, prefer_subtitles=False) == (
+        "本次流程：画面硬字幕 → 语音转写（按顺序尝试，先拿到的为准）"
+    )
+    assert plan(is_local=True) == "本次流程：语音转写（按顺序尝试，先拿到的为准）"
+    assert plan(is_local=True, ocr_hardsub=True) == (
+        "本次流程：画面硬字幕 → 语音转写（按顺序尝试，先拿到的为准）"
+    )

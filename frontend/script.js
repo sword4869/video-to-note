@@ -410,14 +410,38 @@ let recentTaskRows = new Map();
 let recentTasksSyncedAt = 0;
 let recentTasksElapsedTimer = null;
 
+// 转录来源 → 人能读懂的流程名。刻意区分「平台自动字幕」与「B 站 AI 字幕」：
+// 前者是平台给的轨道，后者其实是 B 站服务端跑好的语音识别结果。
+const TRANSCRIPT_SOURCE_LABELS = {
+    platform_subtitle: '平台字幕',
+    platform_auto_caption: '平台自动字幕',
+    bilibili_ai_subtitle: 'B站AI字幕',
+    bilibili_multi_page: 'B站分P合并',
+    hardsub_ocr: '画面OCR',
+    faster_whisper: '语音转写',
+    paraformer: '语音转写',
+    subtitle_import: '导入字幕'
+};
+
+function transcriptSourceLabel(source) {
+    if (!source) return '';
+    return TRANSCRIPT_SOURCE_LABELS[source] || '';
+}
+
 function recentTaskMetaText(task, nowSeconds) {
     const created = formatTaskDate(task.created_at);
-    if (NO_ELAPSED_TASK_STATUSES.includes(task.status)) return created;
+    const source = task.status === 'completed' ? transcriptSourceLabel(task.transcript_source) : '';
+    if (NO_ELAPSED_TASK_STATUSES.includes(task.status)) {
+        return [created, source].filter(Boolean).join(' · ');
+    }
     const live = LIVE_TASK_STATUSES.includes(task.status);
     const base = Number(task.elapsed_seconds) || 0;
     const elapsed = formatElapsedCompact(live ? base + Math.max(0, nowSeconds - recentTasksSyncedAt) : base);
-    if (!elapsed) return created;
-    return [created, `${live ? '已用时' : '共耗时'} ${elapsed}`].filter(Boolean).join(' · ');
+    return [
+        created,
+        elapsed ? `${live ? '已用时' : '共耗时'} ${elapsed}` : '',
+        source
+    ].filter(Boolean).join(' · ');
 }
 
 function armRecentTasksElapsedTicker() {
@@ -466,6 +490,8 @@ function renderRecentTasks(tasks) {
         button.type = 'button';
         button.className = 'recent-task-item';
         button.dataset.taskId = task.task_id;
+        const sourceLabel = transcriptSourceLabel(task.transcript_source);
+        if (sourceLabel) button.title = `转录来源：${sourceLabel}`;
 
         const title = document.createElement('strong');
         if (task.output === 'transcript') {
