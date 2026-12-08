@@ -6,12 +6,17 @@
 这里改用上游同源模型的 Apache-2.0 Python 包 ``rapidocr-onnxruntime``：同一套
 PP-OCR 模型、同样离线，纯 Python，pip 装完即可用。
 
-引擎实例是进程级单例：模型加载约 1–2 秒、占用几百 MB，按任务重复加载没有意义；
-推理串行执行（字幕带场景下加并发只是抢同一批 CPU 核）。
+GPU：RapidOCR 的三个组件各自接受 ``*_use_cuda``。但 CUDA 不是装个包就有——
+需要 ``onnxruntime-gpu`` 且运行库能加载（CUDA 12 + cuDNN 9）。所以这里先探测
+``CUDAExecutionProvider``，可用才建 GPU 会话；建不起来就退回 CPU，并把原因
+留给调用方写进任务日志，绝不让「想用 GPU」把 OCR 整个判死。
 """
 from __future__ import annotations
 
+import glob
 import importlib.util
+import os
+import site
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -42,22 +47,98 @@ def is_available() -> bool:
     return importlib.util.find_spec("rapidocr_onnxruntime") is not None
 
 
+def cuda_available() -> bool:
+    """本机是否真的能跑 CUDA 推理。
+
+    光装 onnxruntime-gpu 不够：CUDA 12 / cuDNN 9 的运行库加载不起来时，
+    provider 列表里根本不会出现 CUDAExecutionProvider。
+    """
+    # DLL 目录必须在 import onnxruntime 之前挂上：provider 的依赖是在导入时解析的
+    _add_cuda_dll_directories()
+    try:
+        import onnxruntime  # noqa: PLC0415 - 探测失败不影响 CPU 路径
+    except Exception:
+        return False
+    try:
+        return "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+    except Exception:
+        return False
+
+
+def _add_cuda_dll_directories() -> list[str]:
+    """把 pip 装的 CUDA / cuDNN DLL 目录挂进 Windows 的搜索路径。
+
+    ``nvidia-cuda-runtime-cu12`` / ``nvidia-cudnn-cu12`` 这类包把 DLL 放在
+    ``site-packages/nvidia/<组件>/bin``，而 onnxruntime 不会自己去那里找。
+    """
+    if os.name != "nt":
+        return []
+    roots: list[str] = []
+    try:
+        roots.extend(site.getsitepackages())
+    except Exception:  # pragma: no cover - 解释器环境异常
+        pass
+    try:
+        roots.append(site.getusersitepackages())
+    except Exception:  # pragma: no cover
+        pass
+    added: list[str] = []
+    for root in roots:
+        for pattern in ("nvidia/*/bin", "nvidia/*/lib/x64"):
+            for directory in glob.glob(os.path.join(root, pattern)):
+                try:
+                    os.add_dll_directory(directory)
+                except OSError:
+                    continue
+                added.append(directory)
+    if added:
+        # 只调 add_dll_directory 不够：ORT 的 provider DLL 在加载时按默认搜索顺序解析
+        # 依赖，不会看 user dirs。PATH 必须一起补，cublasLt64_12.dll 才找得到。
+        current = os.environ.get("PATH", "")
+        wanted = [directory for directory in added if directory not in current.split(os.pathsep)]
+        if wanted:
+            os.environ["PATH"] = os.pathsep.join(wanted + [current]) if current else os.pathsep.join(wanted)
+    return added
+
+
+def _engine_uses_cuda(engine: Any) -> bool:
+    """读会话真实生效的 provider。
+
+    ORT 在 provider 初始化失败时会**静默回落 CPU**（只打一行 warning），
+    构造不抛异常不代表真的用上了显卡，所以要看 ``get_providers()``。
+    """
+    for attr in ("text_rec", "text_det", "text_cls"):
+        sub = getattr(engine, attr, None)
+        session = getattr(sub, "session", None)
+        inner = getattr(session, "session", None)
+        providers = getattr(inner, "get_providers", None)
+        if providers is None:
+            continue
+        try:
+            return "CUDAExecutionProvider" in providers()
+        except Exception:  # pragma: no cover - 某版本的包装层差异
+            continue
+    return False
+
+
 class RapidOcrEngine:
-    """懒加载的 RapidOCR 封装，进程内复用同一个会话。"""
+    """懒加载的 RapidOCR 封装；CPU / GPU 各缓存一个会话，进程内复用。"""
 
     def __init__(self) -> None:
-        self._engine: Any = None
-        self._error: Exception | None = None
-        self._lock = threading.Lock()
+        self._engines: dict[bool, Any] = {}
+        self._errors: dict[bool, Exception] = {}
+        self._cuda_active = False
+        # 递归调用（CUDA 失败退回 CPU）要重入，普通 Lock 会把自己锁死
+        self._lock = threading.RLock()
 
-    def load(self) -> Any:
+    def load(self, use_cuda: bool = False) -> Any:
+        want_cuda = bool(use_cuda) and cuda_available()
         with self._lock:
-            if self._engine is not None:
-                return self._engine
-            if self._error is not None:
-                raise OcrUnavailable(
-                    f"OCR 模型加载失败：{type(self._error).__name__}: {self._error}"
-                )
+            if want_cuda in self._engines:
+                return self._engines[want_cuda]
+            if want_cuda in self._errors:
+                # 之前已经证明 CUDA 会话建不起来：直接走 CPU，原因留在 last_cuda_error()
+                return self.load(False)
             try:
                 from rapidocr_onnxruntime import RapidOCR
             except ImportError as exc:  # pragma: no cover - 依赖缺失只在部署环境出现
@@ -65,20 +146,53 @@ class RapidOcrEngine:
                     "未安装离线 OCR 依赖 rapidocr-onnxruntime，"
                     "请运行 pip install -r backend/requirements.txt"
                 ) from exc
+
+            if want_cuda:
+                _add_cuda_dll_directories()
             try:
-                self._engine = RapidOCR()
-            except Exception as exc:  # noqa: BLE001 - 模型文件损坏/运行库缺失都归为一类
-                self._error = exc
+                engine = (
+                    RapidOCR(
+                        det_use_cuda=True,
+                        cls_use_cuda=True,
+                        rec_use_cuda=True,
+                    )
+                    if want_cuda
+                    else RapidOCR()
+                )
+            except Exception as exc:  # noqa: BLE001 - 模型损坏/CUDA 不可用都归为一类
+                self._errors[want_cuda] = exc
+                if want_cuda:
+                    # CUDA 会话建不起来（缺 DLL、显存不足…）时退回 CPU，
+                    # 让「勾了 GPU」变成慢一点，而不是整个任务失败
+                    return self.load(False)
                 raise OcrUnavailable(
                     f"OCR 模型加载失败：{type(exc).__name__}: {exc}"
                 ) from exc
-            return self._engine
+            if want_cuda and not _engine_uses_cuda(engine):
+                self._errors[True] = RuntimeError(
+                    "onnxruntime 报告 CUDAExecutionProvider 未生效（已回落到 CPU）"
+                )
+                self._engines.pop(want_cuda, None)
+                return self.load(False)
+            if want_cuda:
+                self._cuda_active = True
+            self._engines[want_cuda] = engine
+            return engine
 
-    def recognize(self, image: np.ndarray, min_score: float = 0.5) -> list[OcrBlock]:
+    def actual_device(self, requested_cuda: bool) -> str:
+        """这次实际跑在什么设备上（CUDA 没真正生效时如实回报 cpu）。"""
+        return "cuda" if requested_cuda and self._cuda_active else "cpu"
+
+    def last_cuda_error(self) -> Exception | None:
+        return self._errors.get(True)
+
+    def recognize(
+        self, image: np.ndarray, min_score: float = 0.5, use_cuda: bool = False
+    ) -> list[OcrBlock]:
         """识别一张 BGR 图，按「先上后下、先左后右」排好序返回。"""
         if image is None or image.size == 0:
             return []
-        engine = self.load()
+        engine = self.load(use_cuda)
         with self._lock:
             result, _elapse = engine(image)
         blocks: list[OcrBlock] = []

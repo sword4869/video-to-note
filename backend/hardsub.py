@@ -58,6 +58,8 @@ class HardSubResult:
     accepted: bool = False
     reason: str = ""
     metrics: dict[str, Any] = field(default_factory=dict)
+    # 实际跑在什么设备上：勾了 GPU 但 CUDA 不可用时是 cpu
+    device: str = "cpu"
 
 
 def _looks_cjk(text: str) -> bool:
@@ -206,6 +208,7 @@ def recognize_video(
     ocr_engine: RapidOcrEngine | None = None,
     should_abort: Callable[[], bool] | None = None,
     progress: Callable[[float, float], None] | None = None,
+    use_cuda: bool = False,
 ) -> HardSubResult:
     """整段视频跑一遍硬字幕识别。取消/异常由调用方兜住。"""
     engine = ocr_engine or default_engine
@@ -219,7 +222,7 @@ def recognize_video(
         sampled += 1
         last_time = timestamp
         band = crop_subtitle_band(frame)
-        blocks = engine.recognize(band, min_score=MIN_SCORE)
+        blocks = engine.recognize(band, min_score=MIN_SCORE, use_cuda=use_cuda)
         texts = [block.text for block in blocks]
         text = join_blocks(texts)
         if text:
@@ -237,6 +240,9 @@ def recognize_video(
             f"硬字幕识别结果不足（{metrics['characters']} 字，"
             f"有文字的画面占 {metrics['text_coverage']:.0%}）"
         )
+    device = "cpu"
+    if hasattr(engine, "actual_device"):
+        device = engine.actual_device(use_cuda)
     return HardSubResult(
         segments=segments,
         sampled_frames=sampled,
@@ -245,4 +251,5 @@ def recognize_video(
         accepted=accepted,
         reason=reason,
         metrics=metrics,
+        device=device,
     )

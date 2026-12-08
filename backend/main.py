@@ -67,7 +67,7 @@ class NoCacheStaticFiles(StaticFiles):
 from pydantic import BaseModel, Field, SecretStr
 
 from . import paraformer_asr, secret_box
-from . import hardsub
+from . import hardsub, ocr
 from . import asr_process
 from . import update_check
 from .config_store import BiliCredentialsUnavailable, LLM_KEYS_FILE, ConfigStore
@@ -1692,6 +1692,8 @@ async def health_check() -> dict[str, Any]:
             "mcp_sse": MCP_SSE_ENABLED,
             # 硬字幕识别依赖 rapidocr-onnxruntime；缺了界面就把复选框说明掉
             "ocr": importlib.util.find_spec("rapidocr_onnxruntime") is not None,
+            # 装了 onnxruntime-gpu 且 CUDA 运行库能加载，画面 OCR 才会真的用显卡
+            "ocr_cuda": ocr.cuda_available(),
         },
     }
 
@@ -2260,8 +2262,14 @@ async def run_hardsub_ocr(
     cookie: dict[str, str] | None,
     should_abort: Callable[[], bool],
     notes: list[str] | None,
+    use_gpu: bool = False,
+    note_fallback: Callable[[], None] | None = None,
 ) -> dict[str, Any] | None:
     """硬字幕直读：抽帧 → 裁字幕带 → OCR。读够了返回 transcript_result，否则 None。
+
+    note_fallback 由 process_video_task 传入：预览视频走下放接口时会在 ``notes``
+    里留下说明，主流程负责把它们写进任务日志（这个助手是模块级函数，看不见那里的
+    闭包）。
 
     失败（依赖缺失、视频里没有视频流、读到的字太少）都不算任务失败：记一行
     日志后交回调用方，继续走语音转写。
@@ -2277,8 +2285,17 @@ async def run_hardsub_ocr(
             should_abort=should_abort,
             notes=notes,
         )
-        note_api_fallback()
+        if note_fallback is not None:
+            note_fallback()
     raise_if_cancel_requested(task)
+
+    # GPU 开关同时管语音转写和画面 OCR，但 OCR 走不走上限取决于本机 CUDA 运行时
+    use_cuda = bool(use_gpu and ocr.cuda_available())
+    if use_gpu and not use_cuda:
+        task["logs"].append(
+            "已勾选 GPU 加速，但本机没有可用的 CUDA OCR 运行时"
+            "（需要 onnxruntime-gpu + CUDA 12/cuDNN 9），画面 OCR 使用 CPU 继续"
+        )
 
     loop = asyncio.get_running_loop()
 
@@ -2298,6 +2315,7 @@ async def run_hardsub_ocr(
             video_path,
             should_abort=should_abort,
             progress=report,
+            use_cuda=use_cuda,
         )
     except Exception as error:  # noqa: BLE001 - OCR 失败只降级，不判任务失败
         task["logs"].append(
@@ -2308,7 +2326,8 @@ async def run_hardsub_ocr(
 
     task["logs"].append(
         f"硬字幕识别：采样 {result.sampled_frames} 帧，其中 {result.text_frames} 帧有文字，"
-        f"合并为 {len(result.segments)} 段 / {result.metrics.get('characters', 0)} 字"
+        f"合并为 {len(result.segments)} 段 / {result.metrics.get('characters', 0)} 字，"
+        f"设备 {result.device}"
     )
     if not result.accepted:
         task["logs"].append(f"{result.reason}，将进行语音转写")
@@ -2468,6 +2487,8 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                 cookie,
                 should_abort,
                 fallback_notes,
+                request.use_gpu,
+                note_api_fallback,
             )
 
         raise_if_cancel_requested(task)

@@ -91,7 +91,7 @@ def test_recognize_video_merges_frames_and_reports(monkeypatch: pytest.MonkeyPat
     )
 
     class FakeEngine:
-        def recognize(self, image, min_score=0.5):
+        def recognize(self, image, min_score=0.5, use_cuda=False):
             return [OcrBlock(next(texts), 0.99, 0.0, 10.0)]
 
     seen: list[float] = []
@@ -137,7 +137,7 @@ async def test_pipeline_uses_hardsub_instead_of_asr(
         async def cleanup(value):
             return None
 
-    def fake_recognize(video_path, should_abort=None, progress=None):
+    def fake_recognize(video_path, should_abort=None, progress=None, use_cuda=False):
         return hardsub.HardSubResult(
             segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
             sampled_frames=60,
@@ -203,7 +203,7 @@ async def test_pipeline_falls_back_to_asr_when_hardsub_is_sparse(
         async def cleanup(value):
             return None
 
-    def sparse_recognize(video_path, should_abort=None, progress=None):
+    def sparse_recognize(video_path, should_abort=None, progress=None, use_cuda=False):
         return hardsub.HardSubResult(
             segments=[],
             sampled_frames=60,
@@ -252,3 +252,157 @@ async def test_pipeline_falls_back_to_asr_when_hardsub_is_sparse(
     )
     assert finished["result"]["transcript_source"] == "faster_whisper"
     assert any("将进行语音转写" in log for log in finished["logs"])
+
+
+@pytest.mark.asyncio
+async def test_hardsub_online_preview_notes_reach_the_task_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """在线视频走 OCR 时，预览下载的兜底说明必须能写进任务日志。
+
+    回归：run_hardsub_ocr 是模块级函数，早期直接调用了 process_video_task 里的
+    闭包 note_api_fallback，在线视频一进 OCR 就 NameError（本地文件路径不经过
+    那段代码，所以单测没兜住）。
+    """
+    task_id = "hardsub-online"
+    (tmp_path / task_id).mkdir()
+    seen_notes: list[str] = []
+
+    class FakeProcessor:
+        @staticmethod
+        def detect_source(*args, **kwargs):
+            return main.VideoSource.BILIBILI
+
+        @staticmethod
+        async def get_video_info(*args, **kwargs):
+            return {"title": "在线硬字幕", "source": "bilibili", "duration": 120}
+
+        @staticmethod
+        async def fetch_subtitles(*args, **kwargs):
+            return None
+
+        @staticmethod
+        async def fetch_bilibili_subtitles(*args, **kwargs):
+            return None
+
+        @staticmethod
+        async def download_preview_video(
+            url, task_id, cookie=None, should_abort=None, notes=None
+        ):
+            seen_notes.append("预览视频走了接口直连（测试）")
+            if notes is not None:
+                notes.append("预览视频走了接口直连（测试）")
+            path = tmp_path / task_id / "preview.mp4"
+            path.write_bytes(b"video")
+            return path
+
+        @staticmethod
+        async def cleanup(value):
+            return None
+
+    def fake_recognize(video_path, should_abort=None, progress=None, use_cuda=False):
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 120, "画面里的硬字幕内容" * 10)],
+            sampled_frames=60,
+            text_frames=60,
+            duration=120,
+            accepted=True,
+            metrics={"characters": 900},
+        )
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(main, "video_processor", FakeProcessor())
+    monkeypatch.setattr(main.hardsub, "recognize_video", fake_recognize)
+
+    main.tasks[task_id] = main.new_task(status="running", task_id=task_id)
+    await main.process_video_task(
+        task_id,
+        main.SummarizeRequest(
+            video_url="https://www.bilibili.com/video/BV1xx411c7mD",
+            output="transcript",
+            ocr_hardsub=True,
+            llm_config=main.LLMConfig(),
+        ),
+    )
+
+    finished = main.tasks[task_id]
+    assert finished["status"] == "completed", finished.get("error")
+    assert seen_notes, "应该走了在线预览下载分支"
+    assert any("预览视频走了接口直连" in log for log in finished["logs"])
+
+
+@pytest.mark.asyncio
+async def test_hardsub_gpu_request_falls_back_to_cpu_with_a_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """勾了 GPU 但本机没有 CUDA 运行库时：OCR 继续用 CPU，并在日志里说清楚。"""
+    task_id = "gpu-fallback"
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"video")
+    task = main.new_task(status="running", task_id=task_id)
+    main.tasks[task_id] = task
+    monkeypatch.setattr(main.ocr, "cuda_available", lambda: False)
+
+    def fake_recognize(video_path, should_abort=None, progress=None, use_cuda=False):
+        assert use_cuda is False
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
+            sampled_frames=10,
+            text_frames=10,
+            duration=20,
+            accepted=True,
+            metrics={"characters": 9},
+            device="cpu",
+        )
+
+    monkeypatch.setattr(main.hardsub, "recognize_video", fake_recognize)
+
+    result = await main.run_hardsub_ocr(
+        task,
+        task_id,
+        True,
+        str(media),
+        "",
+        None,
+        lambda: False,
+        [],
+        use_gpu=True,
+    )
+
+    assert result is not None and result["source"] == "hardsub_ocr"
+    assert any("CUDA" in log for log in task["logs"])
+    assert any("设备 cpu" in log for log in task["logs"])
+
+
+@pytest.mark.asyncio
+async def test_hardsub_gpu_request_is_passed_through_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id = "gpu-ok"
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"video")
+    task = main.new_task(status="running", task_id=task_id)
+    main.tasks[task_id] = task
+    monkeypatch.setattr(main.ocr, "cuda_available", lambda: True)
+    seen: dict[str, bool] = {}
+
+    def fake_recognize(video_path, should_abort=None, progress=None, use_cuda=False):
+        seen["use_cuda"] = use_cuda
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
+            sampled_frames=10,
+            text_frames=10,
+            duration=20,
+            accepted=True,
+            metrics={"characters": 9},
+            device="cuda",
+        )
+
+    monkeypatch.setattr(main.hardsub, "recognize_video", fake_recognize)
+
+    await main.run_hardsub_ocr(
+        task, task_id, True, str(media), "", None, lambda: False, [], use_gpu=True
+    )
+
+    assert seen["use_cuda"] is True
+    assert any("设备 cuda" in log for log in task["logs"])

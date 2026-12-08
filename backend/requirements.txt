@@ -6,6 +6,11 @@ faster-whisper>=1.2,<2
 sherpa-onnx>=1.13,<2
 # 硬字幕直读（画面 OCR）：PP-OCR 的 ONNX 推理，纯 CPU 离线
 rapidocr-onnxruntime>=1.4,<2
+# 可选：让画面 OCR 用 NVIDIA 显卡。默认不装（体积大、且要 CUDA 12 + cuDNN 9 运行库）；
+# 不装时 OCR 自动走 CPU。要启用按下面这组装，并确保 CUDA 的 DLL 能被加载：
+#   onnxruntime-gpu==1.23.2  (1.32 的 GPU 包要求 CUDA 13，Windows 上暂无 pip 版运行库)
+#   nvidia-cuda-runtime-cu12 nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cufft-cu12
+#   nvidia-curand-cu12 nvidia-nvjitlink-cu12
 openai>=1.68,<3
 python-dotenv>=1,<2
 aiofiles>=24,<25
