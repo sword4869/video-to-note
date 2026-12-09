@@ -6,7 +6,7 @@
     <!-- style-src 放开 inline style：KaTeX 产物的上下标/矩阵定位全靠 inline style 属性
          （模型内容仍被 DOMPurify 剥掉 style，放行的只有本机生成的 KaTeX 输出）。
          注意 hash 与 'unsafe-inline' 并存时后者会被忽略，必须整个替换。 -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'">
     <title>VideoToNo - 本地视频笔记</title>
     <link rel="icon" href="/favicon.ico">
     <script src="theme-bootstrap.js"></script>
@@ -16,6 +16,9 @@
     <script src="vendor/dompurify-3.4.13.min.js"></script>
     <script src="vendor/katex/katex.min.js"></script>
     <script src="vendor/html2canvas-1.4.1.min.js"></script>
+    <!-- B 站网页预览：dash.js 只负责把后端代理的 DASH 分片喂给 MSE，
+         登录态与画质都由后端凭据决定，播放器本身不接触 B 站接口 -->
+    <script src="vendor/dash.all.min.js"></script>
 </head>
 <body>
 <div class="app-shell">
@@ -294,6 +297,31 @@
                 </div>
                 <div id="biliPagesList" class="bili-pages-list" role="group" aria-label="勾选要转写的分 P"></div>
             </div>
+            <!-- 粘贴 B 站链接后的网页预览：走后端已保存的登录态，而不是 iframe 官方播放器
+                 （官方 embed 是跨站 iframe，拿不到本机凭据，画质被压到 720P 以下） -->
+            <div id="biliPreviewPanel" class="bili-preview-panel" hidden>
+                <div class="bili-preview-head">
+                    <div class="bili-preview-titles">
+                        <strong id="biliPreviewTitle"></strong>
+                        <small id="biliPreviewMeta"></small>
+                    </div>
+                    <div class="bili-preview-head-actions">
+                        <label id="biliPreviewPageField" class="bili-preview-page-field" hidden>
+                            <span class="sr-only">分 P</span>
+                            <select id="biliPreviewPage"></select>
+                        </label>
+                        <button id="biliPreviewCloseBtn" class="hint-dismiss" type="button" title="收起预览">✕</button>
+                    </div>
+                </div>
+                <div class="bili-preview-stage">
+                    <video id="biliPreviewVideo" class="bili-preview-video" controls playsinline preload="metadata"></video>
+                    <p id="biliPreviewStatus" class="bili-preview-status" role="status" aria-live="polite"></p>
+                </div>
+                <div id="biliPreviewLoginRow" class="bili-preview-login-row" hidden>
+                    <button id="biliPreviewLoginBtn" class="button secondary" type="button">扫码登录导入</button>
+                    <span>预览要用 B 站登录态；登录后凭据会自动保存到本机。</span>
+                </div>
+            </div>
             <p id="outputModeHint" class="output-mode-hint" hidden></p>
             <div id="biliHint" class="hint-bar" hidden>
                 <div class="hint-text">
@@ -476,6 +504,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261208-4"></script>
+<script src="script.js?v=20261210-1"></script>
 </body>
 </html>

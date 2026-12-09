@@ -339,6 +339,7 @@ function bindEvents() {
     bindListener('sourceType', 'change', () => {
         toggleSourceType();
         resetSubmitLabel();
+        scheduleBiliPreview();
     });
     bindPreferenceAutoSave();
     const videoUrl = byId('videoUrl');
@@ -348,6 +349,7 @@ function bindEvents() {
             window.clearTimeout(biliHintDebounce);
             biliHintDebounce = window.setTimeout(() => updateBiliHint(), 300);
             scheduleBiliPagesPreview();
+            scheduleBiliPreview();
         });
         videoUrl.addEventListener('keydown', (event) => {
             if (event.key === 'Enter' && !event.isComposing) startSummary();
@@ -360,6 +362,23 @@ function bindEvents() {
     bindListener('biliPagesAllBtn', 'click', () => setBiliPagesSelection('all'));
     bindListener('biliPagesNoneBtn', 'click', () => setBiliPagesSelection('none'));
     bindListener('biliPagesInvertBtn', 'click', () => setBiliPagesSelection('invert'));
+    bindListener('biliPreviewCloseBtn', 'click', hideBiliPreview);
+    bindListener('biliPreviewLoginBtn', 'click', () => {
+        // 先展开左侧凭据区，好让二维码出现在视野里；再启动扫码
+        const section = byId('credentialsSection');
+        if (section) {
+            section.open = true;
+            section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        startBiliLogin();
+    });
+    bindListener('biliPreviewPage', 'change', () => {
+        if (!biliPreviewState) return;
+        resolveBiliPreview(
+            biliPreviewState.url,
+            Number(byId('biliPreviewPage').value) || 1
+        );
+    });
     initBiliLogin();
     bindListener('includeScreenshots', 'change', toggleScreenshotSettings);
     bindListener('localFile', 'change', () => {
@@ -1689,6 +1708,231 @@ function hideBiliPagesPanel() {
     biliPagesCurrent = null;
 }
 
+// ---- B 站网页预览（后端代理 DASH 分片，dash.js 喂给 MSE） ----
+// 触发：粘贴链接后 debounce 800ms 自动解析。没有登录态时只提示去登录、不降级匿名播放：
+// 匿名会把"没登录"伪装成"解析失败"，用户看不出真正原因（这是 preview.py 顶部的口径）。
+let biliPreviewDebounce = null;
+let biliPreviewToken = 0;
+let biliPreviewPlayer = null;
+let biliPreviewState = null; // { url, payload }
+
+function scheduleBiliPreview() {
+    window.clearTimeout(biliPreviewDebounce);
+    biliPreviewDebounce = window.setTimeout(loadBiliPreview, 800);
+}
+
+async function loadBiliPreview() {
+    const panel = byId('biliPreviewPanel');
+    if (!panel) return;
+    const normalized = fileSourceSelected()
+        ? null
+        : normalizeVideoInput(byId('videoUrl').value);
+    if (!normalized || !isBilibiliUrl(normalized)) {
+        hideBiliPreview();
+        return;
+    }
+    if (biliPreviewState && biliPreviewState.url === normalized) return;
+    await resolveBiliPreview(normalized, 0);
+}
+
+async function resolveBiliPreview(url, page) {
+    const panel = byId('biliPreviewPanel');
+    if (!panel) return;
+    const token = ++biliPreviewToken;
+    // 上一次的会话（可能已经是错误态）先作废：否则修好链接后 early-return 会一直停在上一条错误上
+    biliPreviewState = null;
+    panel.hidden = false;
+    byId('biliPreviewLoginRow').hidden = true;
+    byId('biliPreviewVideo').hidden = true;
+    byId('biliPreviewTitle').textContent = 'B 站视频预览';
+    byId('biliPreviewMeta').textContent = '';
+    resetBiliPreviewPlayer();
+    setBiliPreviewStatus('正在解析视频…');
+    const body = { video_url: url };
+    if (page) body.page = page;
+    const sessdata = byId('sessdata').value.trim();
+    if (sessdata) {
+        body.bilibili_cookie = {
+            sessdata,
+            bili_jct: byId('biliJct').value.trim(),
+            buvid3: byId('buvid3').value.trim()
+        };
+    }
+    let response;
+    try {
+        response = await fetch(`${API_BASE}/bili-preview/resolve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+    } catch {
+        if (token === biliPreviewToken) {
+            renderBiliPreviewError('预览请求失败：本机后端没有响应');
+        }
+        return;
+    }
+    if (token !== biliPreviewToken) return;
+    let payload = null;
+    try {
+        payload = await response.json();
+    } catch {
+        payload = null;
+    }
+    if (token !== biliPreviewToken) return;
+    if (!response.ok) {
+        const detail = payload && payload.detail
+            ? String(payload.detail)
+            : '预览暂时不可用';
+        renderBiliPreviewError(detail, response.status === 401);
+        return;
+    }
+    mountBiliPreview(url, payload);
+}
+
+function mountBiliPreview(url, payload) {
+    biliPreviewState = { url, payload };
+    byId('biliPreviewTitle').textContent = payload.title || 'B 站视频';
+    byId('biliPreviewMeta').textContent = biliPreviewMeta(payload);
+    renderBiliPreviewPages(payload);
+    byId('biliPreviewVideo').hidden = false;
+    setBiliPreviewStatus('');
+    startBiliDashPlayback(payload);
+}
+
+function biliPreviewMeta(payload) {
+    const parts = [];
+    if (Array.isArray(payload.pages) && payload.pages.length > 1) {
+        parts.push(`P${payload.page} ${payload.part || ''}`.trim());
+    }
+    const duration = formatPageDuration(payload.duration);
+    if (duration) parts.push(duration);
+    if (payload.height) parts.push(`${payload.height}P`);
+    return parts.join(' · ');
+}
+
+function renderBiliPreviewPages(payload) {
+    const field = byId('biliPreviewPageField');
+    const select = byId('biliPreviewPage');
+    if (!field || !select) return;
+    const pages = Array.isArray(payload.pages) ? payload.pages : [];
+    if (pages.length <= 1) {
+        field.hidden = true;
+        return;
+    }
+    select.innerHTML = '';
+    pages.forEach((page) => {
+        const option = document.createElement('option');
+        option.value = String(page.page);
+        option.textContent = `P${page.page} ${page.part || ''}`.trim();
+        select.append(option);
+    });
+    select.value = String(payload.page);
+    field.hidden = false;
+}
+
+function startBiliDashPlayback(payload) {
+    resetBiliPreviewPlayer();
+    const video = byId('biliPreviewVideo');
+    if (!window.dashjs || !window.dashjs.MediaPlayer) {
+        useBiliPreviewFallback(payload, '播放器脚本没有加载，已切换到兼容播放');
+        return;
+    }
+    let player = null;
+    try {
+        player = window.dashjs.MediaPlayer().create();
+        if (player.updateSettings) {
+            try {
+                const qualities = Array.isArray(payload.qualities) ? payload.qualities : [];
+                const topBitrate = qualities.reduce(
+                    (best, item) => Math.max(best, Number(item.bandwidth) || 0),
+                    0
+                );
+                player.updateSettings({
+                    debug: { logLevel: 2 },
+                    // 本机预览带宽通常充足：起始就按最高档估，避免先放 480P 再慢慢爬
+                    streaming: topBitrate > 0
+                        ? { abr: { initialBitrate: { video: topBitrate } } }
+                        : {}
+                });
+            } catch {
+                // 新版 dash.js 没有这些字段时跳过，不影响播放
+            }
+        }
+        player.on(window.dashjs.MediaPlayer.events.ERROR, () => {
+            // 换清晰度/拖动的瞬时错误也会进这里，只在仍是当前播放器时才降级
+            if (biliPreviewPlayer !== player) return;
+            useBiliPreviewFallback(payload, 'DASH 播放失败，已切换到兼容播放');
+        });
+        player.initialize(video, payload.manifest_url, false);
+    } catch {
+        useBiliPreviewFallback(payload, '播放器初始化失败，已切换到兼容播放');
+        return;
+    }
+    biliPreviewPlayer = player;
+}
+
+// B 站 dash 不可用时退到 playurl 的单文件 mp4（720P，含音轨）：先保证能看
+function useBiliPreviewFallback(payload, message) {
+    resetBiliPreviewPlayer();
+    const video = byId('biliPreviewVideo');
+    if (!payload || !payload.fallback_url) {
+        renderBiliPreviewError(message || '播放器加载失败');
+        return;
+    }
+    video.hidden = false;
+    video.src = payload.fallback_url;
+    video.load();
+    setBiliPreviewStatus(message || '已切换到兼容播放');
+}
+
+function resetBiliPreviewPlayer() {
+    const player = biliPreviewPlayer;
+    biliPreviewPlayer = null;
+    if (player) {
+        try {
+            player.reset();
+        } catch {
+            // 已经销毁过就算了，这里只是清理
+        }
+    }
+    const video = byId('biliPreviewVideo');
+    if (!video) return;
+    try {
+        video.pause();
+    } catch {
+        // 还没开始播放
+    }
+    video.removeAttribute('src');
+    video.load();
+}
+
+function setBiliPreviewStatus(message) {
+    const status = byId('biliPreviewStatus');
+    if (status) status.textContent = message || '';
+}
+
+function renderBiliPreviewError(message, needLogin = false) {
+    resetBiliPreviewPlayer();
+    const panel = byId('biliPreviewPanel');
+    if (panel) panel.hidden = false;
+    byId('biliPreviewVideo').hidden = true;
+    byId('biliPreviewLoginRow').hidden = !needLogin;
+    setBiliPreviewStatus(message || '预览暂时不可用');
+}
+
+function hideBiliPreview() {
+    window.clearTimeout(biliPreviewDebounce);
+    biliPreviewDebounce = null;
+    biliPreviewToken += 1;
+    biliPreviewState = null;
+    resetBiliPreviewPlayer();
+    const panel = byId('biliPreviewPanel');
+    if (panel) panel.hidden = true;
+    setBiliPreviewStatus('');
+    const loginRow = byId('biliPreviewLoginRow');
+    if (loginRow) loginRow.hidden = true;
+}
+
 function setBiliPagesSelection(mode) {
     const boxes = byId('biliPagesList').querySelectorAll('input[type="checkbox"]');
     boxes.forEach((box) => {
@@ -1848,6 +2092,8 @@ function fillBiliCredentials(cookies, notice = 'B 站凭据已导入') {
     section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     showToast(notice, 'success');
     updateBiliHint();
+    // 扫码/恢复成功即重试预览：预览是"没有登录态就不播"的口径，登录完成后要能自己接上
+    scheduleBiliPreview();
 }
 
 // 后端在扫码成功那一刻就把凭据加密存了本机（见 bili_login._mark_ready）；

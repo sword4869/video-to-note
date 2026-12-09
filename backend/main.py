@@ -26,8 +26,14 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import aiofiles
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -91,6 +97,7 @@ from .transcript import (
     transcript_quality,
 )
 from .subtitle_sources import format_page_nums, resolve_subtitles
+from .preview import BiliPreviewError, BiliPreviewManager, iter_response
 from .video_processor import (
     FRAMES_DIR_NAME,
     VideoProcessor,
@@ -210,7 +217,8 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+        "img-src 'self' data:; connect-src 'self'; "
+        "media-src 'self' blob:; object-src 'none'; "
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -439,6 +447,9 @@ def transcribe_progress_reporter(
 
 
 config_store = ConfigStore(WORKSPACE_DIR)
+# 首页预览：用本机凭据出 MPD 并代理分片。真实媒体地址与会话只留在服务端，
+# 前端拿到的只是一个随机 session id（见 backend/preview.py 顶部的安全边界）。
+bili_preview = BiliPreviewManager(config_store)
 
 
 def save_scanned_bili_credentials(cookies: dict[str, str]) -> None:
@@ -570,6 +581,15 @@ class BiliPagesRequest(BaseModel):
     """`POST /api/bili-pages` 的请求体：提交前预览 B 站分 P 清单。"""
 
     video_url: str
+    bilibili_cookie: BilibiliCookie | None = None
+
+
+class BiliPreviewRequest(BaseModel):
+    """`POST /api/bili-preview/resolve` 的请求体：首页网页预览。"""
+
+    video_url: str
+    # 指定分 P（1 起）；缺省跟随链接 ?p=N，再缺省为 P1
+    page: int | None = None
     bilibili_cookie: BilibiliCookie | None = None
 
 
@@ -1670,6 +1690,57 @@ async def preview_bilibili_pages(request: BiliPagesRequest) -> dict[str, Any]:
         # 该视频上次任务显式勾选的分 P；前端拿它做默认勾选（优先于 ?p=N）
         "previous_pages": previous_bili_pages(normalize_source_url(url)),
     }
+
+
+@app.post("/api/bili-preview/resolve")
+async def resolve_bili_preview(request: BiliPreviewRequest) -> dict[str, Any]:
+    """首页粘贴链接后的网页预览：解析视频并建一个 DASH 预览会话。
+
+    与任务链路同一套凭据口径（显式传入 > 本机加密存储），但这里**不**降级成匿名：
+    匿名播放会把「没登录」伪装成「解析失败」，用户看不出真正原因，所以没有凭据
+    就直接 401，让前端提示去扫码。
+    """
+    url = normalize_video_input(request.video_url) or request.video_url.strip()
+    cookie = (
+        request.bilibili_cookie.model_dump() if request.bilibili_cookie else None
+    )
+    try:
+        return await asyncio.to_thread(bili_preview.resolve, url, cookie, request.page)
+    except BiliPreviewError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from error
+
+
+@app.get("/api/bili-preview/{session_id}/manifest.mpd")
+async def bili_preview_manifest(session_id: str) -> Response:
+    """预览会话的 MPD：dash.js 拿它取流，内容只在会话有效期内可用。"""
+    try:
+        manifest = await asyncio.to_thread(bili_preview.manifest, session_id)
+    except BiliPreviewError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from error
+    return Response(content=manifest, media_type="application/dash+xml")
+
+
+@app.get("/api/bili-preview/{session_id}/{kind}/{quality}")
+async def bili_preview_stream(
+    session_id: str,
+    kind: str,
+    quality: int,
+    range_header: str | None = Header(default=None, alias="Range"),
+) -> StreamingResponse:
+    """分片代理：只认会话里已解析的流，不接受任何 URL 参数（防 SSRF）。
+
+    dash.js 按 SegmentBase 的字节区间发 Range 请求，这里原样透传给上游 CDN；
+    上游地址过期（403/404）由 ``open_stream`` 用同一会话重新签发的地址重试一次。
+    """
+    try:
+        status, headers, response = await asyncio.to_thread(
+            bili_preview.open_stream, session_id, kind, quality, range_header
+        )
+    except BiliPreviewError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from error
+    return StreamingResponse(
+        iter_response(response), status_code=status, headers=headers
+    )
 
 
 @app.get("/api/health")
