@@ -147,7 +147,9 @@ def test_health_and_frontend_are_served() -> None:
     assert 'id="recentTaskList"' in page.text
     assert 'id="copyNoteBtn"' in page.text
     assert 'value="png"' in page.text
-    assert 'class="brand-mark" src="/icon.png"' in page.text
+    # 品牌图标随「设置改中置弹窗」从侧栏挪进了设置面板：这里只认"页面确实引用了
+    # 打包进去的应用图标"，别再钉某个 class 名（钉过一次就漏改了）
+    assert 'src="/icon.png"' in page.text
     assert "记住 LLM 配置" not in page.text
     assert "default-src 'self'" in page.headers["content-security-policy"]
     favicon = client.get("/favicon.ico")
