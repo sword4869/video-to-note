@@ -500,7 +500,12 @@ input[type="checkbox"] {
 .button.is-loading .button-spinner { display: block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.workspace { width: 100%; min-width: 0; max-width: 1180px; margin: 0 auto; padding: 42px clamp(24px, 5vw, 68px) 80px; }
+.workspace { width: 100%; min-width: 0; max-width: 1180px; margin: 0 auto; padding: 42px clamp(24px, 5vw, 68px) 80px; transition: max-width 200ms ease; }
+
+/* 分栏视图需要更宽：视频和字幕同时读，1180 会让两边都挤 */
+@media (min-width: 1200px) {
+    body.has-result-split .workspace { max-width: min(1560px, 95vw); }
+}
 
 .workspace-header {
     display: flex;
@@ -514,13 +519,13 @@ input[type="checkbox"] {
 .eyebrow, .section-kicker { margin: 0 0 8px; color: var(--green); font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0; }
 .service-state { flex: none; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-muted); font-size: 12px; }
 
-.source-panel, .recent-panel, .task-panel, .result-panel {
+.source-panel, .result-panel {
     padding: 24px;
     border: 1px solid var(--border);
     background: var(--surface);
     box-shadow: var(--shadow);
 }
-.recent-panel, .task-panel, .result-panel { margin-top: 18px; }
+.result-panel { margin-top: 18px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
 .section-heading h3 { font-size: 18px; letter-spacing: 0; }
 
@@ -584,6 +589,67 @@ input[type="checkbox"] {
 .settings-button[aria-expanded="true"] { border-color: transparent; background: var(--blue-soft); color: var(--blue); }
 .settings-button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 
+/* 历史任务按钮：和「设置」并排，数量挂在右上角；面板由它浮出 */
+.history-button {
+    min-height: 36px;
+    padding: 6px 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+    color: var(--text-soft);
+    font-size: 12.5px;
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.history-button:hover { border-color: var(--border-strong); background: var(--hover); color: var(--text); }
+.history-button[aria-expanded="true"] { border-color: transparent; background: var(--blue-soft); color: var(--blue); }
+.history-button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.history-count {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--blue-soft);
+    color: var(--blue);
+    font: 700 10px/18px ui-monospace, SFMono-Regular, Consolas, monospace;
+    text-align: center;
+}
+.history-button[aria-expanded="true"] .history-count { background: var(--blue); color: var(--surface); }
+
+/* 历史面板：贴在页头按钮下方的浮层，自身滚动，不把首页撑长 */
+.history-drawer {
+    position: fixed;
+    top: 76px;
+    right: max(16px, calc((100vw - 1440px) / 2 + 16px));
+    z-index: 940;
+    width: min(400px, calc(100vw - 24px));
+    max-height: calc(100vh - 100px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    background: var(--surface-raised);
+    box-shadow: var(--shadow);
+    animation: history-pop 140ms ease;
+}
+.history-drawer-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 12px 10px 16px;
+    border-bottom: 1px solid var(--border);
+}
+.history-drawer-title h3 { margin: 0; font-size: 16px; }
+.history-drawer-title .section-kicker { margin-bottom: 4px; }
+.history-drawer-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.history-drawer .recent-task-list { max-height: none; border-top: 0; }
+.history-empty { margin: 0; padding: 20px 16px; color: var(--text-muted); font-size: 12px; }
+
 .source-controls { display: grid; grid-template-columns: 140px minmax(200px, 1fr) auto auto; gap: 10px; align-items: end; }
 .source-controls .field { margin: 0; }
 .file-picker {
@@ -603,7 +669,6 @@ input[type="checkbox"] {
 .source-meta { display: flex; justify-content: space-between; gap: 16px; margin-top: 11px; color: var(--text-muted); font-size: 11px; }
 .output-mode-hint { margin: 11px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 
-.recent-heading { margin-bottom: 12px; }
 .compact-button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
 .recent-task-list {
     max-height: min(360px, 45vh);
@@ -643,10 +708,6 @@ input[type="checkbox"] {
 .recent-task-status.cancelled { color: var(--text-muted); }
 .recent-task-status.uploaded, .recent-task-status.pending { color: var(--text-muted); }
 
-.progress-summary { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
-.progress-summary strong { min-width: 42px; text-align: right; font: 700 14px/1 ui-monospace, SFMono-Regular, Consolas, monospace; }
-.elapsed-label { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
-.elapsed-label strong { display: inline; min-width: 0; margin-left: 3px; color: var(--text-soft); }
 .status-badge { padding: 6px 9px; border-radius: var(--radius); font-size: 11px; font-weight: 700; }
 .status-badge.processing { background: var(--blue-soft); color: var(--blue); }
 .status-badge.completed { background: var(--green-soft); color: var(--green); }
@@ -654,6 +715,105 @@ input[type="checkbox"] {
 .status-badge.cancelled { background: var(--surface-soft); color: var(--text-muted); }
 .cancel-button { min-height: 30px; padding: 5px 9px; border-color: rgba(240, 120, 120, 0.42); color: var(--red); background: var(--red-soft); font-size: 11px; }
 .cancel-button:hover:not(:disabled) { border-color: var(--red); }
+
+/* 任务进度「灵动窗」：贴在窗口上沿的一颗胶囊，平时只报状态/步数/百分比，
+   点开才铺出进度条、步骤、运行记录与错误操作，首页正文不再被进度块顶下去。 */
+.task-island {
+    position: fixed;
+    top: 8px;
+    left: 50%;
+    z-index: 950;
+    max-width: min(620px, calc(100vw - 24px));
+    transform: translateX(-50%);
+    color: var(--text);
+}
+.island-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px 5px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--surface-raised) 94%, transparent);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(12px);
+}
+.island-summary {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 4px;
+    border: 0;
+    background: none;
+    color: var(--text);
+    cursor: pointer;
+}
+.island-summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 999px; }
+.island-pulse {
+    width: 8px;
+    height: 8px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--text-muted);
+}
+.task-island.is-live .island-pulse {
+    background: var(--blue);
+    animation: island-pulse 1.6s ease-out infinite;
+}
+.task-island[data-state="completed"] .island-pulse { background: var(--green); }
+.task-island[data-state="failed"] .island-pulse { background: var(--red); }
+.island-step {
+    min-width: 0;
+    max-width: 220px;
+    overflow: hidden;
+    color: var(--text-soft);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.island-elapsed { flex: none; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.island-elapsed strong { margin-left: 2px; color: var(--text-soft); font: 600 11.5px/1 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.island-percent {
+    flex: none;
+    min-width: 38px;
+    text-align: right;
+    font: 700 13px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.island-chevron { flex: none; color: var(--text-muted); transition: transform 160ms ease; }
+.task-island.is-expanded .island-chevron { transform: rotate(180deg); }
+.island-cancel { flex: none; }
+.island-body {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    width: min(560px, calc(100vw - 20px));
+    max-height: min(62vh, 560px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 14px;
+    transform: translateX(-50%);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    background: var(--surface-raised);
+    box-shadow: 0 18px 46px rgba(9, 14, 22, 0.22), 0 2px 8px rgba(9, 14, 22, 0.08);
+    animation: island-pop 140ms ease;
+}
+@keyframes island-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(102, 168, 255, 0.45); }
+    70% { box-shadow: 0 0 0 7px rgba(102, 168, 255, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(102, 168, 255, 0); }
+}
+@keyframes island-pop {
+    from { opacity: 0; transform: translateX(-50%) translateY(-4px); }
+}
+@keyframes history-pop {
+    from { opacity: 0; transform: translateY(-6px); }
+}
+.task-island .progress-steps { margin: 14px 0 12px; }
+.task-island .task-advisory { margin: 12px 0 0; }
+.task-island .error-panel { margin: 12px 0 0; }
+.task-island .log-area { height: 132px; }
 
 .progress-bar { height: 7px; overflow: hidden; border-radius: 4px; background: var(--surface-soft); }
 .progress-fill { width: 0; height: 100%; border-radius: inherit; background: var(--green); transition: width 250ms ease; }
@@ -667,9 +827,9 @@ input[type="checkbox"] {
 .step.completed { color: var(--green); }
 .step.completed span { border-color: var(--green); background: var(--green-soft); }
 /* 仅转录任务没有第 5、6 步（截图、生成笔记），进度条收掉这两格并改成 4 列 */
-.task-panel.transcript-mode .progress-steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.task-panel.transcript-mode .progress-steps .step[data-step="5"],
-.task-panel.transcript-mode .progress-steps .step[data-step="6"] { display: none; }
+.task-island.transcript-mode .progress-steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.task-island.transcript-mode .progress-steps .step[data-step="5"],
+.task-island.transcript-mode .progress-steps .step[data-step="6"] { display: none; }
 .task-advisory { margin: -8px 0 20px; padding: 10px 12px; border-left: 3px solid var(--amber); background: var(--amber-soft); color: var(--text-soft); font-size: 12px; line-height: 1.6; }
 
 .error-panel { margin-bottom: 18px; padding: 14px; border: 1px solid rgba(240, 120, 120, 0.35); border-radius: var(--radius); background: var(--red-soft); }
@@ -746,11 +906,92 @@ input[type="checkbox"] {
 .result-media-hint { min-width: 0; flex: 1; color: var(--text-muted); font-size: 12px; }
 .result-media-toggle { flex: none; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-raised); color: var(--text-muted); font-size: 11px; cursor: pointer; }
 .result-media-toggle:hover { color: var(--text); }
+/* 链接任务还没解析播放器时的显式入口：不算视频，所以仍是单栏 */
+.result-media-load {
+    flex: none;
+    padding: 2px 9px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--blue-soft);
+    color: var(--blue);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.result-media-load:hover:not(:disabled) { border-color: var(--blue); }
+.result-media-load:disabled { opacity: 0.6; cursor: progress; }
+.result-media.is-placeholder .result-video { display: none; }
 /* 播放器按原始比例缩到容器里：宽度不拉满，否则 16:9 的视频上下被裁、两边留一大块黑 */
 .result-video { display: block; margin: 0 auto; max-width: 100%; max-height: min(38vh, 360px); border-radius: 4px; background: #000; }
 /* 只剩音频的本地任务（大视频提过音轨）：<video> 只剩一条控制栏，别留一大块黑 */
 .result-media.is-audio .result-video { max-height: 56px; }
 .result-media.is-collapsed .result-video { display: none; }
+
+/* 结果区：左栏视频、右栏字幕稿/笔记，中间一条可拖的隔断。
+   两栏各自滚动，读长字幕时视频不用跟着滚走；比例写进 --result-split（持久化）。 */
+.result-body { position: relative; min-width: 0; }
+.result-body.is-split {
+    display: grid;
+    grid-template-columns: minmax(0, var(--result-split, 52%)) 16px minmax(0, 1fr);
+    align-items: start;
+}
+.result-body.is-split > .result-media {
+    position: static;
+    display: flex;
+    flex-direction: column;
+    height: clamp(380px, 64vh, 760px);
+    margin: 0;
+}
+.result-body.is-split > .result-media .result-video {
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    object-fit: contain;
+}
+.result-body.is-split > .markdown-body {
+    height: clamp(380px, 64vh, 760px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
+.result-splitter {
+    position: relative;
+    align-self: stretch;
+    min-height: 120px;
+    cursor: col-resize;
+    touch-action: none;
+}
+.result-splitter::before {
+    content: "";
+    position: absolute;
+    inset: 0 7px;
+    border-radius: 3px;
+    background: var(--border-strong);
+    transition: background-color 120ms ease;
+}
+.result-splitter:hover::before,
+.result-splitter:focus-visible::before,
+.result-body.is-resizing .result-splitter::before { background: var(--blue); }
+/* 悬停时才露出的抓手：平时是一条细线，不抢正文的注意力 */
+.result-splitter::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 3px;
+    height: 24px;
+    transform: translate(-50%, -50%);
+    border-radius: 2px;
+    background: radial-gradient(circle at 50% 2px, var(--text-muted) 1.6px, transparent 1.7px) 0 0 / 3px 8px repeat-y;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.result-splitter:hover::after,
+.result-splitter:focus-visible::after,
+.result-body.is-resizing .result-splitter::after { opacity: 1; }
+.result-splitter:focus-visible { outline: none; }
+.result-body.is-resizing { user-select: none; }
 
 .clipboard-fallback { position: fixed; left: -10000px; top: 0; }
 .image-export-stage { position: fixed; left: -100000px; top: 0; z-index: -1; width: 900px; background: #ffffff; }
@@ -796,6 +1037,22 @@ input[type="checkbox"] {
 
 @media (max-width: 900px) {
     .workspace { padding-top: 28px; }
+    /* 窄屏没有并排的空间：退回上下叠放，播放器继续吸顶 */
+    .result-body.is-split { display: block; }
+    .result-body.is-split > .result-media {
+        display: block;
+        height: auto;
+        position: sticky;
+        top: 12px;
+    }
+    .result-body.is-split > .result-media .result-video {
+        width: auto;
+        height: auto;
+        max-height: min(38vh, 360px);
+        margin: 0 auto;
+    }
+    .result-body.is-split > .markdown-body { height: auto; }
+    .result-splitter { display: none !important; }
 }
 
 /* 窄屏：分类导航从左侧竖列改成顶部横排，卡片几乎铺满 */
@@ -819,7 +1076,18 @@ input[type="checkbox"] {
 @media (max-width: 680px) {
     .workspace { padding: 24px 14px 48px; }
     .workspace-header { flex-direction: column; }
-    .source-panel, .recent-panel, .task-panel, .result-panel { padding: 17px; }
+    .task-island { left: 12px; right: 12px; max-width: none; transform: none; }
+    .island-step { max-width: 120px; }
+    .island-elapsed { display: none; }
+    .history-drawer {
+        top: auto;
+        right: 12px;
+        bottom: 12px;
+        left: 12px;
+        width: auto;
+        max-height: 70vh;
+    }
+    .source-panel, .result-panel { padding: 17px; }
     .source-panel > .section-heading { align-items: flex-start; flex-direction: column; }
     .heading-controls { width: 100%; }
     .heading-controls .mode-control { flex: 1 1 0; width: auto; min-width: 0; }
@@ -829,7 +1097,7 @@ input[type="checkbox"] {
     .submit-button { width: 100%; }
     .source-meta { flex-direction: column; gap: 5px; }
     .progress-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .task-panel.transcript-mode .progress-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .task-island.transcript-mode .progress-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .transcript-line { grid-template-columns: 92px minmax(0, 1fr); gap: 8px; }
     /* 窄屏上粘住的播放器会吃掉一半屏幕，改成普通文档流 */
     .result-media { position: static; }
@@ -986,62 +1254,6 @@ input[type="checkbox"] {
     font-size: 0.86rem;
     line-height: 1.6;
     white-space: pre-wrap;
-}
-
-/* ---- B 站网页预览（后端 DASH 代理 + dash.js） ---- */
-.bili-preview-panel {
-    display: grid;
-    gap: 10px;
-    margin-top: 12px;
-    padding: 12px 14px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface-soft);
-}
-.bili-preview-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px;
-}
-.bili-preview-titles { display: grid; gap: 3px; min-width: 0; }
-.bili-preview-titles strong { font-size: 13px; overflow-wrap: anywhere; }
-.bili-preview-titles small { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
-.bili-preview-head-actions { display: flex; align-items: center; gap: 8px; flex: none; }
-.bili-preview-page-field select { min-height: 30px; padding: 3px 8px; font-size: 12px; }
-.bili-preview-stage {
-    position: relative;
-    border-radius: var(--radius);
-    overflow: hidden;
-    background: #000;
-}
-.bili-preview-video {
-    display: block;
-    width: 100%;
-    max-height: 62vh;
-    background: #000;
-}
-.bili-preview-video[hidden] { display: none; }
-.bili-preview-status {
-    margin: 0;
-    padding: 22px 16px;
-    color: var(--text-soft);
-    font-size: 12.5px;
-    line-height: 1.6;
-    text-align: center;
-}
-.bili-preview-status:empty { display: none; }
-.bili-preview-login-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-.bili-preview-login-row .button { min-height: 32px; padding: 5px 12px; font-size: 12px; }
-.bili-preview-login-row span { color: var(--text-muted); font-size: 12px; }
-@media (max-width: 680px) {
-    .bili-preview-head { flex-direction: column; align-items: stretch; }
-    .bili-preview-head-actions { justify-content: flex-end; }
 }
 
 /* ---- B 站素材库（收藏夹 / 稍后再看）----

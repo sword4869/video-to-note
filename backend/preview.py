@@ -1,4 +1,4 @@
-"""B 站网页预览：用本机凭据把 DASH 流代理给页面里的 dash.js。
+"""B 站 DASH 预览：用本机凭据把流代理给结果区播放器（dash.js）。
 
 为什么不直接 iframe 官方播放器：官方 embed 是跨站 iframe，拿不到本机保存的
 SESSDATA（第三方 cookie），画质被压到 720P 以下，还不能播会员内容。这里改由

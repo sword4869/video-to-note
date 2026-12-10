@@ -16,7 +16,7 @@
     <script src="vendor/dompurify-3.4.13.min.js"></script>
     <script src="vendor/katex/katex.min.js"></script>
     <script src="vendor/html2canvas-1.4.1.min.js"></script>
-    <!-- B 站网页预览：dash.js 只负责把后端代理的 DASH 分片喂给 MSE，
+    <!-- B 站播放：dash.js 只负责把后端代理的 DASH 分片喂给 MSE（结果区播放器），
          登录态与画质都由后端凭据决定，播放器本身不接触 B 站接口 -->
     <script src="vendor/dash.all.min.js"></script>
 </head>
@@ -45,6 +45,12 @@
                         <span>暗色</span>
                     </button>
                 </div>
+                <!-- 历史任务从首页常驻区块收进这个按钮：点开才浮出面板，不再占着正文高度 -->
+                <button id="recentTasksToggle" class="history-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="recentTasksPanel" title="查看历史任务">
+                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.6"/></svg>
+                    <span>历史</span>
+                    <span id="recentTasksCount" class="history-count" hidden>0</span>
+                </button>
                 <button id="settingsBtn" class="settings-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settingsModal" title="打开设置：模型、识别、B 站凭据、MCP 接入">
                     <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 5h12M2 11h12"/><circle cx="6" cy="5" r="1.7"/><circle cx="10.5" cy="11" r="1.7"/></svg>
                     <span>设置</span>
@@ -124,31 +130,6 @@
                 </div>
                 <div id="biliPagesList" class="bili-pages-list" role="group" aria-label="勾选要转写的分 P"></div>
             </div>
-            <!-- 粘贴 B 站链接后的网页预览：走后端已保存的登录态，而不是 iframe 官方播放器
-                 （官方 embed 是跨站 iframe，拿不到本机凭据，画质被压到 720P 以下） -->
-            <div id="biliPreviewPanel" class="bili-preview-panel" hidden>
-                <div class="bili-preview-head">
-                    <div class="bili-preview-titles">
-                        <strong id="biliPreviewTitle"></strong>
-                        <small id="biliPreviewMeta"></small>
-                    </div>
-                    <div class="bili-preview-head-actions">
-                        <label id="biliPreviewPageField" class="bili-preview-page-field" hidden>
-                            <span class="sr-only">分 P</span>
-                            <select id="biliPreviewPage"></select>
-                        </label>
-                        <button id="biliPreviewCloseBtn" class="hint-dismiss" type="button" title="收起预览">✕</button>
-                    </div>
-                </div>
-                <div class="bili-preview-stage">
-                    <video id="biliPreviewVideo" class="bili-preview-video" controls playsinline preload="metadata"></video>
-                    <p id="biliPreviewStatus" class="bili-preview-status" role="status" aria-live="polite"></p>
-                </div>
-                <div id="biliPreviewLoginRow" class="bili-preview-login-row" hidden>
-                    <button id="biliPreviewLoginBtn" class="button secondary" type="button">扫码登录导入</button>
-                    <span>预览要用 B 站登录态；登录后凭据会自动保存到本机。</span>
-                </div>
-            </div>
             <p id="outputModeHint" class="output-mode-hint" hidden></p>
             <div id="biliHint" class="hint-bar" hidden>
                 <div class="hint-text">
@@ -179,60 +160,52 @@
             </div>
         </section>
 
-        <section id="recentTasksPanel" class="recent-panel" aria-labelledby="recentTasksTitle" hidden>
-            <div class="section-heading recent-heading">
-                <div>
-                    <span class="section-kicker">历史</span>
-                    <h3 id="recentTasksTitle">最近任务</h3>
-                </div>
-                <button id="refreshRecentTasksBtn" class="button ghost compact-button" type="button">刷新</button>
-            </div>
-            <div id="recentTaskList" class="recent-task-list"></div>
-        </section>
+        <!-- 最近任务已收进页头的「历史」按钮面板（见文末 #recentTasksPanel） -->
 
-        <section id="progressArea" class="task-panel" aria-labelledby="progressTitle" hidden>
-            <div class="section-heading progress-heading">
-                <div>
-                    <span class="section-kicker">任务</span>
-                    <h3 id="progressTitle">处理进度</h3>
-                </div>
-                <div class="progress-summary">
-                    <button id="cancelTaskBtn" class="button cancel-button" type="button" hidden disabled>取消任务</button>
+        <section id="progressArea" class="task-island" aria-label="任务处理进度" hidden>
+            <div class="island-bar">
+                <button id="taskIslandToggle" class="island-summary" type="button" aria-expanded="false" aria-controls="taskIslandBody" title="点开查看步骤与运行记录">
+                    <span class="island-pulse" aria-hidden="true"></span>
                     <span id="taskState" class="status-badge processing">准备中</span>
-                    <span class="elapsed-label">用时 <strong id="elapsedTime">00:00</strong></span>
-                    <strong id="progressPercent">0%</strong>
+                    <span id="islandStepLabel" class="island-step">等待开始</span>
+                    <span class="island-elapsed">用时 <strong id="elapsedTime">00:00</strong></span>
+                    <strong id="progressPercent" class="island-percent">0%</strong>
+                    <svg class="island-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+                </button>
+                <button id="cancelTaskBtn" class="button cancel-button island-cancel" type="button" hidden disabled>取消任务</button>
+            </div>
+
+            <div id="taskIslandBody" class="island-body" hidden>
+                <div class="progress-bar" role="progressbar" aria-label="处理进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div class="progress-fill" id="progressFill"></div>
                 </div>
-            </div>
+                <ol class="progress-steps">
+                    <li class="step" data-step="1"><span>1</span><em>读取信息</em></li>
+                    <li class="step" data-step="2"><span>2</span><em>查找字幕</em></li>
+                    <li class="step" data-step="3"><span>3</span><em>准备音频</em></li>
+                    <li class="step" data-step="4"><span>4</span><em>语音转写</em></li>
+                    <li class="step" data-step="5"><span>5</span><em>提取截图</em></li>
+                    <li class="step" data-step="6"><span>6</span><em>生成笔记</em></li>
+                </ol>
 
-            <div class="progress-bar" role="progressbar" aria-label="处理进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                <div class="progress-fill" id="progressFill"></div>
-            </div>
-            <ol class="progress-steps">
-                <li class="step" data-step="1"><span>1</span><em>读取信息</em></li>
-                <li class="step" data-step="2"><span>2</span><em>查找字幕</em></li>
-                <li class="step" data-step="3"><span>3</span><em>准备音频</em></li>
-                <li class="step" data-step="4"><span>4</span><em>语音转写</em></li>
-                <li class="step" data-step="5"><span>5</span><em>提取截图</em></li>
-                <li class="step" data-step="6"><span>6</span><em>生成笔记</em></li>
-            </ol>
+                <div id="taskAdvisory" class="task-advisory" hidden></div>
 
-            <div id="taskAdvisory" class="task-advisory" hidden></div>
-
-            <div id="taskError" class="error-panel" role="alert" hidden>
-                <strong>任务未完成</strong>
-                <p id="taskErrorMessage"></p>
-                <div class="error-actions">
-                    <button id="retryBtn" class="button secondary" type="button">从断点继续</button>
-                    <button id="restartBtn" class="button ghost" type="button">从头重跑</button>
+                <div id="taskError" class="error-panel" role="alert" hidden>
+                    <strong>任务未完成</strong>
+                    <p id="taskErrorMessage"></p>
+                    <div class="error-actions">
+                        <button id="retryBtn" class="button secondary" type="button">从断点继续</button>
+                        <button id="restartBtn" class="button ghost" type="button">从头重跑</button>
+                    </div>
                 </div>
-            </div>
 
-            <div class="log-header">
-                <span>运行记录</span>
-                <span id="networkState">等待任务</span>
-            </div>
-            <div class="log-area" id="logArea" aria-live="polite">
-                <div class="log-entry">等待任务开始</div>
+                <div class="log-header">
+                    <span>运行记录</span>
+                    <span id="networkState">等待任务</span>
+                </div>
+                <div class="log-area" id="logArea" aria-live="polite">
+                    <div class="log-entry">等待任务开始</div>
+                </div>
             </div>
         </section>
 
@@ -275,22 +248,42 @@
                 <code id="outputPath"></code>
                 <span id="taskDirNotice" hidden> · 任务目录 <code id="taskDirPath"></code></span>
             </div>
-            <!-- 结果区播放器：点字幕行或笔记里的时间就能跳到这里播放。本地媒体
-                 （上传的原文件 / 跑过 OCR 或截图留下的 preview.mp4 / 只剩音频）
+            <!-- 结果区播放器：左栏跟随播放，右栏读字幕/笔记，中间那条隔断可拖。
+                 本地媒体（上传的原文件 / 跑过 OCR 或截图留下的 preview.mp4 / 只剩音频）
                  直接喂 <video>；只有 B 站链接的任务在第一次点时间轴时才去解析
                  DASH 会话（要登录态、要联网），打开笔记本身不偷偷联网。 -->
-            <div id="resultMediaPanel" class="result-media" hidden>
-                <div class="result-media-head">
-                    <span class="result-media-title">跟随播放</span>
-                    <span id="resultMediaHint" class="result-media-hint" role="status" aria-live="polite"></span>
-                    <button id="resultMediaToggle" class="result-media-toggle" type="button" aria-expanded="true" title="收起播放器">收起</button>
+            <div id="resultBody" class="result-body is-single">
+                <div id="resultMediaPanel" class="result-media" hidden>
+                    <div class="result-media-head">
+                        <span class="result-media-title">跟随播放</span>
+                        <span id="resultMediaHint" class="result-media-hint" role="status" aria-live="polite"></span>
+                        <button id="resultMediaLoadBtn" class="result-media-load" type="button" hidden>加载播放器</button>
+                        <button id="resultMediaToggle" class="result-media-toggle" type="button" aria-expanded="true" title="收起播放器">收起</button>
+                    </div>
+                    <video id="resultVideo" class="result-video" controls playsinline preload="metadata"></video>
                 </div>
-                <video id="resultVideo" class="result-video" controls playsinline preload="metadata"></video>
+                <div id="resultSplitter" class="result-splitter" role="separator" aria-orientation="vertical" aria-label="拖动调整视频与正文的宽度" aria-valuemin="26" aria-valuemax="74" aria-valuenow="52" tabindex="0" title="拖动调节左右宽度；双击恢复一半" hidden></div>
+                <article id="markdownContent" class="markdown-body"></article>
             </div>
-            <article id="markdownContent" class="markdown-body"></article>
         </section>
     </main>
 </div>
+
+<!-- 最近任务面板：从页头「历史」按钮浮出，点空白或 Esc 收起。任务条目点开即载入结果 -->
+<aside id="recentTasksPanel" class="history-drawer" role="dialog" aria-labelledby="recentTasksTitle" hidden>
+    <header class="history-drawer-head">
+        <div class="history-drawer-title">
+            <span class="section-kicker">历史</span>
+            <h3 id="recentTasksTitle">最近任务</h3>
+        </div>
+        <div class="history-drawer-actions">
+            <button id="refreshRecentTasksBtn" class="button ghost compact-button" type="button">刷新</button>
+            <button id="recentTasksCloseBtn" class="hint-dismiss" type="button" aria-label="收起历史任务" title="收起（Esc）">✕</button>
+        </div>
+    </header>
+    <div id="recentTaskList" class="recent-task-list"></div>
+    <p id="recentTasksEmpty" class="history-empty" hidden>还没有任务。提交一个视频后会出现在这里。</p>
+</aside>
 
 <!-- 设置弹窗：中置面板，左列分类导航 + 右列内容。入口只有页头「设置」按钮；
      分类下都是原侧栏里的控件，id 与绑定关系不变 -->
@@ -566,6 +559,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261210-5"></script>
+<script src="script.js?v=20261211-1"></script>
 </body>
 </html>

@@ -131,6 +131,10 @@ let maxSubtitleLabel = `${DEFAULT_MAX_SUBTITLE_MB} MB`;
 const MEDIA_ACCEPT = 'video/*,audio/*';
 const SUBTITLE_ACCEPT = '.srt,.vtt';
 const SUBTITLE_NAME_RE = /\.(srt|vtt)$/i;
+// 结果区分栏比例（左栏占结果区宽度的百分比）：拖到太窄两边都会难读，所以夹在中间一段
+const RESULT_SPLIT_MIN = 26;
+const RESULT_SPLIT_MAX = 74;
+const RESULT_SPLIT_DEFAULT = 52;
 let currentMarkdown = '';
 let currentHtml = '';
 // 后端下发的下载名（含视频标题与 B 站分 P 名），空串时回退成时间戳名
@@ -295,6 +299,17 @@ function bindEvents() {
         const panel = byId('resultMediaPanel');
         setResultMediaCollapsed(!panel.classList.contains('is-collapsed'));
     });
+    bindListener('resultMediaLoadBtn', 'click', loadResultBiliPlayer);
+    initResultSplitter();
+    setTaskIslandExpanded(false);
+    bindListener('taskIslandToggle', 'click', () => setTaskIslandExpanded(!taskIslandExpanded));
+    bindListener('recentTasksToggle', 'click', () => setRecentTasksOpen(!recentTasksOpen));
+    bindListener('recentTasksCloseBtn', 'click', () => setRecentTasksOpen(false));
+    document.addEventListener('keydown', closeOverlaysOnEscape);
+    document.addEventListener('pointerdown', closeRecentTasksOnOutsideClick);
+    window.addEventListener('resize', () => {
+        if (recentTasksOpen) positionRecentTasksPanel();
+    });
     bindResultVideoEvents();
     bindListener('showTranscriptTimeline', 'change', handleTranscriptTimelineChange);
     bindListener('formatSelect', 'change', toggleImageLayout);
@@ -308,7 +323,10 @@ function bindEvents() {
                 return;
             }
             const button = event.target.closest('[data-task-id]');
-            if (button) openRecentTask(button.dataset.taskId);
+            if (button) {
+                setRecentTasksOpen(false);
+                openRecentTask(button.dataset.taskId);
+            }
         });
     }
     bindListener('llmProfile', 'change', handleProfileChange);
@@ -343,7 +361,6 @@ function bindEvents() {
     bindListener('sourceType', 'change', () => {
         toggleSourceType();
         resetSubmitLabel();
-        scheduleBiliPreview();
     });
     bindPreferenceAutoSave();
     const videoUrl = byId('videoUrl');
@@ -353,7 +370,6 @@ function bindEvents() {
             window.clearTimeout(biliHintDebounce);
             biliHintDebounce = window.setTimeout(() => updateBiliHint(), 300);
             scheduleBiliPagesPreview();
-            scheduleBiliPreview();
         });
         videoUrl.addEventListener('keydown', (event) => {
             if (event.key === 'Enter' && !event.isComposing) startSummary();
@@ -366,19 +382,6 @@ function bindEvents() {
     bindListener('biliPagesAllBtn', 'click', () => setBiliPagesSelection('all'));
     bindListener('biliPagesNoneBtn', 'click', () => setBiliPagesSelection('none'));
     bindListener('biliPagesInvertBtn', 'click', () => setBiliPagesSelection('invert'));
-    bindListener('biliPreviewCloseBtn', 'click', hideBiliPreview);
-    bindListener('biliPreviewLoginBtn', 'click', () => {
-        // 先打开设置里的 B 站账号分类（二维码就在顶部），再启动扫码
-        openSettingsModal('bili');
-        startBiliLogin();
-    });
-    bindListener('biliPreviewPage', 'change', () => {
-        if (!biliPreviewState) return;
-        resolveBiliPreview(
-            biliPreviewState.url,
-            Number(byId('biliPreviewPage').value) || 1
-        );
-    });
     initBiliLogin();
     bindListener('includeScreenshots', 'change', toggleScreenshotSettings);
     bindListener('localFile', 'change', () => {
@@ -498,11 +501,74 @@ async function loadRecentTasks(silent = false) {
     }
 }
 
-function renderRecentTasks(tasks) {
+// 历史任务面板：页头按钮开合，点空白 / Esc 收起。面板本身固定定位，
+// 首页正文不再为那一长列任务让出高度。
+let recentTasksOpen = false;
+
+function setRecentTasksOpen(open) {
+    recentTasksOpen = Boolean(open);
     const panel = byId('recentTasksPanel');
+    const toggle = byId('recentTasksToggle');
+    if (panel) panel.hidden = !recentTasksOpen;
+    if (toggle) toggle.setAttribute('aria-expanded', String(recentTasksOpen));
+    if (recentTasksOpen) {
+        positionRecentTasksPanel();
+        // 每次打开都重新取一次：后台可能刚跑完一条任务，列表和数量都过时了
+        loadRecentTasks(true);
+    }
+}
+
+// 面板跟着「历史」按钮走：宽度变化、页面变宽（结果区开分栏）后仍然对齐在同一列，
+// 不用在 CSS 里猜 1180 / 1560 两个宽度。
+function positionRecentTasksPanel() {
+    const panel = byId('recentTasksPanel');
+    const toggle = byId('recentTasksToggle');
+    if (!panel || !toggle) return;
+    if (window.innerWidth <= 680) {
+        panel.style.top = '';
+        panel.style.right = '';
+        return;
+    }
+    const rect = toggle.getBoundingClientRect();
+    panel.style.top = `${Math.round(rect.bottom + 8)}px`;
+    panel.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
+}
+
+function updateRecentTasksBadge(tasks) {
+    const count = tasks.length;
+    const badge = byId('recentTasksCount');
+    if (badge) {
+        badge.textContent = String(count);
+        badge.hidden = count === 0;
+    }
+    const toggle = byId('recentTasksToggle');
+    if (toggle) toggle.title = count ? `查看历史任务（${count}）` : '查看历史任务';
+    const empty = byId('recentTasksEmpty');
+    if (empty) empty.hidden = count > 0;
+}
+
+function closeRecentTasksOnOutsideClick(event) {
+    if (!recentTasksOpen) return;
+    const panel = byId('recentTasksPanel');
+    const toggle = byId('recentTasksToggle');
+    if (panel && panel.contains(event.target)) return;
+    if (toggle && toggle.contains(event.target)) return;
+    setRecentTasksOpen(false);
+}
+
+function closeOverlaysOnEscape(event) {
+    if (event.key !== 'Escape') return;
+    if (recentTasksOpen) {
+        setRecentTasksOpen(false);
+        return;
+    }
+    if (taskIslandExpanded) setTaskIslandExpanded(false);
+}
+
+function renderRecentTasks(tasks) {
     const list = byId('recentTaskList');
     list.replaceChildren();
-    panel.hidden = tasks.length === 0;
+    updateRecentTasksBadge(tasks);
     recentTasksSyncedAt = Date.now() / 1000;
     recentTaskRows = new Map();
     tasks.forEach((task) => {
@@ -619,6 +685,8 @@ async function openRecentTask(taskId) {
 
         if (task.status === 'completed') {
             await completeTask(task.result, task.elapsed_seconds, task.download_name, task);
+            // 只是回头翻一条做完的任务，不必再弹一次「完成」胶囊
+            hideTaskIsland();
         } else if (['queued', 'processing', 'cancelling'].includes(task.status)) {
             setTaskActive(true);
             startElapsedTimer(task.elapsed_seconds);
@@ -627,10 +695,10 @@ async function openRecentTask(taskId) {
                 ? '等待当前步骤停止'
                 : '已连接到运行任务';
             schedulePoll(taskId, 0);
+            showTaskIsland();
         } else {
             showStoppedTask(task);
         }
-        byId('progressArea').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (error) {
         showToast(error.message, 'error');
         loadRecentTasks(true);
@@ -642,6 +710,8 @@ function showStoppedTask(task) {
     setTaskActive(false);
     const cancelled = task.status === 'cancelled';
     setTaskState(cancelled ? 'cancelled' : 'failed', TASK_STATUS_LABELS[task.status] || '已停止');
+    // 历史里的失败/取消任务同样要能一眼看到原因与继续按钮
+    showTaskIsland({ expand: true });
     byId('taskError').hidden = false;
     byId('taskErrorMessage').textContent = task.error || (cancelled
         ? '任务已取消；可以复用已有中间文件重新生成。'
@@ -695,7 +765,7 @@ function defaultPrefs() {
             processing_mode: 'restart',
             output_mode: 'note'
         },
-        ui: { theme: 'system', mcp_hint_seen: false },
+        ui: { theme: 'system', mcp_hint_seen: false, result_split: 52 },
         update: { ignored_version: '' }
     };
 }
@@ -877,6 +947,11 @@ function mergePrefs(stored) {
     }
     if (stored.ui && typeof stored.ui.theme === 'string') next.ui.theme = stored.ui.theme;
     if (stored.ui && stored.ui.mcp_hint_seen === true) next.ui.mcp_hint_seen = true;
+    // 结果区分栏比例：只在真正拖动过之后才会存，值越界（旧版本或手改）就退回默认
+    if (stored.ui && Number.isFinite(Number(stored.ui.result_split))) {
+        const ratio = Number(stored.ui.result_split);
+        if (ratio >= RESULT_SPLIT_MIN && ratio <= RESULT_SPLIT_MAX) next.ui.result_split = ratio;
+    }
     return next;
 }
 
@@ -1817,234 +1892,9 @@ function hideBiliPagesPanel() {
     biliPagesCurrent = null;
 }
 
-// ---- B 站网页预览（后端代理 DASH 分片，dash.js 喂给 MSE） ----
-// 触发：粘贴链接后 debounce 800ms 自动解析。没有登录态时只提示去登录、不降级匿名播放：
-// 匿名会把"没登录"伪装成"解析失败"，用户看不出真正原因（这是 preview.py 顶部的口径）。
-let biliPreviewDebounce = null;
-let biliPreviewToken = 0;
-let biliPreviewPlayer = null;
-let biliPreviewState = null; // { url, payload }
-
-function scheduleBiliPreview() {
-    window.clearTimeout(biliPreviewDebounce);
-    biliPreviewDebounce = window.setTimeout(loadBiliPreview, 800);
-}
-
-async function loadBiliPreview() {
-    const panel = byId('biliPreviewPanel');
-    if (!panel) return;
-    const normalized = fileSourceSelected()
-        ? null
-        : normalizeVideoInput(byId('videoUrl').value);
-    if (!normalized || !isBilibiliUrl(normalized)) {
-        hideBiliPreview();
-        return;
-    }
-    if (biliPreviewState && biliPreviewState.url === normalized) return;
-    await resolveBiliPreview(normalized, 0);
-}
-
-async function resolveBiliPreview(url, page) {
-    const panel = byId('biliPreviewPanel');
-    if (!panel) return;
-    const token = ++biliPreviewToken;
-    // 上一次的会话（可能已经是错误态）先作废：否则修好链接后 early-return 会一直停在上一条错误上
-    biliPreviewState = null;
-    panel.hidden = false;
-    byId('biliPreviewLoginRow').hidden = true;
-    byId('biliPreviewVideo').hidden = true;
-    byId('biliPreviewTitle').textContent = 'B 站视频预览';
-    byId('biliPreviewMeta').textContent = '';
-    resetBiliPreviewPlayer();
-    setBiliPreviewStatus('正在解析视频…');
-    const body = { video_url: url };
-    if (page) body.page = page;
-    const sessdata = byId('sessdata').value.trim();
-    if (sessdata) {
-        body.bilibili_cookie = {
-            sessdata,
-            bili_jct: byId('biliJct').value.trim(),
-            buvid3: byId('buvid3').value.trim()
-        };
-    }
-    let response;
-    try {
-        response = await fetch(`${API_BASE}/bili-preview/resolve`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-        });
-    } catch {
-        if (token === biliPreviewToken) {
-            renderBiliPreviewError('预览请求失败：本机后端没有响应');
-        }
-        return;
-    }
-    if (token !== biliPreviewToken) return;
-    let payload = null;
-    try {
-        payload = await response.json();
-    } catch {
-        payload = null;
-    }
-    if (token !== biliPreviewToken) return;
-    if (!response.ok) {
-        const detail = payload && payload.detail
-            ? String(payload.detail)
-            : '预览暂时不可用';
-        renderBiliPreviewError(detail, response.status === 401);
-        return;
-    }
-    mountBiliPreview(url, payload);
-}
-
-function mountBiliPreview(url, payload) {
-    biliPreviewState = { url, payload };
-    byId('biliPreviewTitle').textContent = payload.title || 'B 站视频';
-    byId('biliPreviewMeta').textContent = biliPreviewMeta(payload);
-    renderBiliPreviewPages(payload);
-    byId('biliPreviewVideo').hidden = false;
-    setBiliPreviewStatus('');
-    startBiliDashPlayback(payload);
-}
-
-function biliPreviewMeta(payload) {
-    const parts = [];
-    if (Array.isArray(payload.pages) && payload.pages.length > 1) {
-        parts.push(`P${payload.page} ${payload.part || ''}`.trim());
-    }
-    const duration = formatPageDuration(payload.duration);
-    if (duration) parts.push(duration);
-    if (payload.height) parts.push(`${payload.height}P`);
-    return parts.join(' · ');
-}
-
-function renderBiliPreviewPages(payload) {
-    const field = byId('biliPreviewPageField');
-    const select = byId('biliPreviewPage');
-    if (!field || !select) return;
-    const pages = Array.isArray(payload.pages) ? payload.pages : [];
-    if (pages.length <= 1) {
-        field.hidden = true;
-        return;
-    }
-    select.innerHTML = '';
-    pages.forEach((page) => {
-        const option = document.createElement('option');
-        option.value = String(page.page);
-        option.textContent = `P${page.page} ${page.part || ''}`.trim();
-        select.append(option);
-    });
-    select.value = String(payload.page);
-    field.hidden = false;
-}
-
-function startBiliDashPlayback(payload) {
-    resetBiliPreviewPlayer();
-    const video = byId('biliPreviewVideo');
-    if (!window.dashjs || !window.dashjs.MediaPlayer) {
-        useBiliPreviewFallback(payload, '播放器脚本没有加载，已切换到兼容播放');
-        return;
-    }
-    let player = null;
-    try {
-        player = window.dashjs.MediaPlayer().create();
-        if (player.updateSettings) {
-            try {
-                const qualities = Array.isArray(payload.qualities) ? payload.qualities : [];
-                const topBitrate = qualities.reduce(
-                    (best, item) => Math.max(best, Number(item.bandwidth) || 0),
-                    0
-                );
-                player.updateSettings({
-                    debug: { logLevel: 2 },
-                    // 本机预览带宽通常充足：起始就按最高档估，避免先放 480P 再慢慢爬
-                    streaming: topBitrate > 0
-                        ? { abr: { initialBitrate: { video: topBitrate } } }
-                        : {}
-                });
-            } catch {
-                // 新版 dash.js 没有这些字段时跳过，不影响播放
-            }
-        }
-        player.on(window.dashjs.MediaPlayer.events.ERROR, () => {
-            // 换清晰度/拖动的瞬时错误也会进这里，只在仍是当前播放器时才降级
-            if (biliPreviewPlayer !== player) return;
-            useBiliPreviewFallback(payload, 'DASH 播放失败，已切换到兼容播放');
-        });
-        player.initialize(video, payload.manifest_url, false);
-    } catch {
-        useBiliPreviewFallback(payload, '播放器初始化失败，已切换到兼容播放');
-        return;
-    }
-    biliPreviewPlayer = player;
-}
-
-// B 站 dash 不可用时退到 playurl 的单文件 mp4（720P，含音轨）：先保证能看
-function useBiliPreviewFallback(payload, message) {
-    resetBiliPreviewPlayer();
-    const video = byId('biliPreviewVideo');
-    if (!payload || !payload.fallback_url) {
-        renderBiliPreviewError(message || '播放器加载失败');
-        return;
-    }
-    video.hidden = false;
-    video.src = payload.fallback_url;
-    video.load();
-    setBiliPreviewStatus(message || '已切换到兼容播放');
-}
-
-function resetBiliPreviewPlayer() {
-    const player = biliPreviewPlayer;
-    biliPreviewPlayer = null;
-    if (player) {
-        try {
-            player.reset();
-        } catch {
-            // 已经销毁过就算了，这里只是清理
-        }
-    }
-    const video = byId('biliPreviewVideo');
-    if (!video) return;
-    try {
-        video.pause();
-    } catch {
-        // 还没开始播放
-    }
-    video.removeAttribute('src');
-    video.load();
-}
-
-function setBiliPreviewStatus(message) {
-    const status = byId('biliPreviewStatus');
-    if (status) status.textContent = message || '';
-}
-
-function renderBiliPreviewError(message, needLogin = false) {
-    resetBiliPreviewPlayer();
-    const panel = byId('biliPreviewPanel');
-    if (panel) panel.hidden = false;
-    byId('biliPreviewVideo').hidden = true;
-    byId('biliPreviewLoginRow').hidden = !needLogin;
-    setBiliPreviewStatus(message || '预览暂时不可用');
-}
-
-function hideBiliPreview() {
-    window.clearTimeout(biliPreviewDebounce);
-    biliPreviewDebounce = null;
-    biliPreviewToken += 1;
-    biliPreviewState = null;
-    resetBiliPreviewPlayer();
-    const panel = byId('biliPreviewPanel');
-    if (panel) panel.hidden = true;
-    setBiliPreviewStatus('');
-    const loginRow = byId('biliPreviewLoginRow');
-    if (loginRow) loginRow.hidden = true;
-}
-
 // ---- B 站素材库（收藏夹 / 稍后再看） ----
-// 面板只做「挑一条」：选中后把链接填进输入框，后面完全复用现有的分 P 面板与网页
-// 预览（后端 DASH 代理），所以这里不碰任务队列，也不需要在弹窗里再造一个播放器。
+// 面板只做「挑一条」：选中后把链接填进输入框，后面完全复用现有的分 P 面板与结果区
+// 播放器（后端 DASH 代理），所以这里不碰任务队列，也不需要在弹窗里再造一个播放器。
 // 列表由后端缓存 + 限速；这里只负责画卡片、翻页和"选中即填入"。
 const BILI_LIB_CHUNK = 40;
 let biliLibState = {
@@ -2390,7 +2240,7 @@ function updateBiliLibraryMore() {
         : `共 ${total} 个`;
 }
 
-// 选中即填入：关掉面板 → 写链接 → 立刻解析预览（不等 800ms 防抖）
+// 选中即填入：关掉面板 → 写链接 → 重新读分 P
 function pickBiliLibraryItem(url, title) {
     if (!url) return;
     closeBiliLibrary();
@@ -2401,11 +2251,7 @@ function pickBiliLibraryItem(url, title) {
     byId('videoUrl').value = url;
     resetSubmitLabel();
     updateBiliHint();
-    window.clearTimeout(biliPreviewDebounce);
-    resolveBiliPreview(url, 0);
     scheduleBiliPagesPreview();
-    const panel = byId('biliPreviewPanel');
-    if (panel) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     showToast(`已选中：${title || url}`, 'info');
 }
 
@@ -2569,8 +2415,6 @@ function fillBiliCredentials(cookies, notice = 'B 站凭据已导入') {
     openSettingsModal('bili');
     showToast(notice, 'success');
     updateBiliHint();
-    // 扫码/恢复成功即重试预览：预览是"没有登录态就不播"的口径，登录完成后要能自己接上
-    scheduleBiliPreview();
 }
 
 // 后端在扫码成功那一刻就把凭据加密存了本机（见 bili_login._mark_ready）；
@@ -3523,7 +3367,8 @@ function resetTaskView() {
     const mediaPanel = byId('resultMediaPanel');
     if (mediaPanel) mediaPanel.hidden = true;
     setTranscriptTaskView(false);
-    byId('progressArea').hidden = false;
+    setResultLayout();
+    showTaskIsland();
     byId('resultArea').hidden = true;
     byId('taskError').hidden = true;
     byId('downloadMdBtn').disabled = true;
@@ -3563,6 +3408,8 @@ async function completeTask(result, elapsedSeconds = null, downloadName = '', ta
     updateStep(7);
     byId('regenerateBtn').disabled = false;
     setTaskState('completed', isTranscriptTask ? '转录完成' : '已完成');
+    // 完成后胶囊留一会再收走：用户能看到收尾的那一刻，又不必为此一直占着窗口
+    showTaskIsland({ autoHide: 6000 });
     byId('networkState').textContent = '任务完成';
     addLog(isTranscriptTask ? '带时间轴字幕稿已生成' : '视频笔记已生成', 'success');
     setSubmitButton(false, isTranscriptTask ? '再次转写' : '再次生成');
@@ -3578,6 +3425,8 @@ function failTask(message, elapsedSeconds = null) {
     stopElapsedTimer(elapsedSeconds);
     setTaskActive(false);
     setTaskState('failed', '失败');
+    // 失败要动手：直接摊开，别让错误和「从断点继续」藏在胶囊里
+    showTaskIsland({ expand: true });
     byId('taskError').hidden = false;
     byId('taskErrorMessage').textContent = message;
     byId('networkState').textContent = '任务已停止';
@@ -3629,6 +3478,7 @@ function markTaskCancelled(message, elapsedSeconds = null) {
     stopElapsedTimer(elapsedSeconds);
     setTaskActive(false);
     setTaskState('cancelled', '已取消');
+    showTaskIsland({ autoHide: 6000 });
     byId('taskError').hidden = true;
     byId('networkState').textContent = '任务已取消';
     addLog(message, 'warning');
@@ -3655,6 +3505,8 @@ function setTaskActive(active) {
     cancelButton.hidden = !active;
     cancelButton.disabled = !active || isCancelling;
     cancelButton.textContent = '取消任务';
+    const island = byId('progressArea');
+    if (island) island.classList.toggle('is-live', active);
 }
 
 function setSourceControlsDisabled(disabled) {
@@ -3686,6 +3538,54 @@ function setTaskState(type, text) {
     const state = byId('taskState');
     state.className = `status-badge ${type}`;
     state.textContent = text;
+    const island = byId('progressArea');
+    if (island) {
+        island.dataset.state = type;
+        island.classList.toggle('is-live', type === 'processing' && isTaskActive);
+    }
+}
+
+// ---- 任务进度「灵动窗」：平时是一颗胶囊，点开才铺出步骤与运行记录 ----
+const TASK_STEP_LABELS = ['读取信息', '查找字幕', '准备音频', '语音转写', '提取截图', '生成笔记'];
+let taskIslandExpanded = false;
+let taskIslandHideTimer = null;
+
+function setTaskIslandExpanded(expanded) {
+    taskIslandExpanded = Boolean(expanded);
+    const body = byId('taskIslandBody');
+    const toggle = byId('taskIslandToggle');
+    const island = byId('progressArea');
+    if (body) body.hidden = !taskIslandExpanded;
+    if (toggle) toggle.setAttribute('aria-expanded', String(taskIslandExpanded));
+    if (island) island.classList.toggle('is-expanded', taskIslandExpanded);
+}
+
+// expand：一出现就摊开（失败/停止这类需要用户动手的情况）；autoHide：毫秒后自动收起。
+function showTaskIsland({ expand = false, autoHide = 0 } = {}) {
+    if (taskIslandHideTimer !== null) {
+        window.clearTimeout(taskIslandHideTimer);
+        taskIslandHideTimer = null;
+    }
+    const island = byId('progressArea');
+    if (!island) return;
+    island.hidden = false;
+    setTaskIslandExpanded(expand);
+    if (autoHide > 0) {
+        taskIslandHideTimer = window.setTimeout(() => {
+            taskIslandHideTimer = null;
+            hideTaskIsland();
+        }, autoHide);
+    }
+}
+
+function hideTaskIsland() {
+    if (taskIslandHideTimer !== null) {
+        window.clearTimeout(taskIslandHideTimer);
+        taskIslandHideTimer = null;
+    }
+    const island = byId('progressArea');
+    if (island) island.hidden = true;
+    setTaskIslandExpanded(false);
 }
 
 function updateProgress(rawProgress) {
@@ -3704,6 +3604,12 @@ function updateStep(rawStep) {
         step.classList.toggle('active', number === activeStep);
     });
     byId('progressArea').classList.toggle('llm-active', activeStep === 6 && isTaskActive);
+    const label = byId('islandStepLabel');
+    if (label) {
+        if (activeStep > 6) label.textContent = '已全部完成';
+        else if (activeStep >= 1) label.textContent = TASK_STEP_LABELS[activeStep - 1];
+        else label.textContent = '等待开始';
+    }
 }
 
 function renderTaskAdvisory(message) {
@@ -4010,9 +3916,9 @@ function renderTranscript(content, text) {
 
 // ---- 结果区播放器：点时间轴跳到对应位置 ----
 // 两条来源：本机文件（上传的原始视频 / 跑过 OCR 或截图留下的 preview.mp4 / 只剩音频
-// 的 input.m4a）直接喂 <video>；只有链接、没有本地文件的任务走 B 站预览会话，和输入框
-// 下面那个「网页预览」共用后端 DASH 代理与同一份登录态。后者是懒加载的：打开一条历史
-// 笔记不该顺手发起一次网络请求。
+// 的 input.m4a）直接喂 <video>；只有链接、没有本地文件的任务走 B 站预览会话（后端
+// DASH 代理 + 本机登录态）。链接任务是懒加载的：打开一条历史笔记不该顺手发起网络请求，
+// 面板先停在占位态，点「加载播放器」或字幕时间才解析。
 let currentMedia = null;
 let currentSourceUrl = '';
 let resultVideoPlayer = null; // dash.js 实例（只给 B 站流用）
@@ -4079,6 +3985,102 @@ function setResultMediaCollapsed(collapsed) {
     button.setAttribute('aria-expanded', String(!collapsed));
     button.textContent = collapsed ? '展开' : '收起';
     button.title = collapsed ? '展开播放器' : '收起播放器';
+    // 收起播放器就不该再占着左栏：退回单栏，字幕重新吃满宽度
+    setResultLayout();
+}
+
+// ---- 结果区分栏：左视频 / 右字幕，比例可拖、可键盘调、双击复位 ----
+let resultSplitRatio = RESULT_SPLIT_DEFAULT;
+let resultSplitDragging = false;
+
+function applyResultSplitRatio(ratio) {
+    const clamped = Math.min(
+        RESULT_SPLIT_MAX,
+        Math.max(RESULT_SPLIT_MIN, Number(ratio) || RESULT_SPLIT_DEFAULT)
+    );
+    resultSplitRatio = clamped;
+    const body = byId('resultBody');
+    if (body) body.style.setProperty('--result-split', `${clamped}%`);
+    const splitter = byId('resultSplitter');
+    if (splitter) splitter.setAttribute('aria-valuenow', String(Math.round(clamped)));
+}
+
+// 分栏只在「有真的视频可看」时开：只剩音频的任务，播放器就是一条控制栏，
+// 让它占半屏反而把字幕挤窄。
+function setResultLayout() {
+    const body = byId('resultBody');
+    const panel = byId('resultMediaPanel');
+    const splitter = byId('resultSplitter');
+    if (!body) return;
+    const hasVideo = Boolean(panel)
+        && !panel.hidden
+        && !panel.classList.contains('is-audio')
+        && !panel.classList.contains('is-placeholder')
+        && !panel.classList.contains('is-collapsed');
+    body.classList.toggle('is-split', hasVideo);
+    body.classList.toggle('is-single', !hasVideo);
+    if (splitter) splitter.hidden = !hasVideo;
+    document.body.classList.toggle('has-result-split', hasVideo);
+    if (hasVideo) applyResultSplitRatio(resultSplitRatio);
+}
+
+function initResultSplitter() {
+    const splitter = byId('resultSplitter');
+    const body = byId('resultBody');
+    if (!splitter || !body) return;
+    resultSplitRatio = Number(prefs.ui.result_split) || RESULT_SPLIT_DEFAULT;
+    applyResultSplitRatio(resultSplitRatio);
+
+    const ratioFromPointer = (clientX) => {
+        const rect = body.getBoundingClientRect();
+        if (!rect.width) return resultSplitRatio;
+        return ((clientX - rect.left) / rect.width) * 100;
+    };
+    const rememberSplit = () => {
+        prefs.ui.result_split = Math.round(resultSplitRatio);
+        persistPrefs();
+    };
+
+    splitter.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        resultSplitDragging = true;
+        body.classList.add('is-resizing');
+        try {
+            splitter.setPointerCapture(event.pointerId);
+        } catch {
+            // 某些合成事件没有 pointerId，拖拽照样能用
+        }
+        applyResultSplitRatio(ratioFromPointer(event.clientX));
+        event.preventDefault();
+    });
+    splitter.addEventListener('pointermove', (event) => {
+        if (!resultSplitDragging) return;
+        applyResultSplitRatio(ratioFromPointer(event.clientX));
+    });
+    const endDrag = () => {
+        if (!resultSplitDragging) return;
+        resultSplitDragging = false;
+        body.classList.remove('is-resizing');
+        rememberSplit();
+    };
+    splitter.addEventListener('pointerup', endDrag);
+    splitter.addEventListener('pointercancel', endDrag);
+    splitter.addEventListener('dblclick', () => {
+        applyResultSplitRatio(RESULT_SPLIT_DEFAULT);
+        rememberSplit();
+    });
+    splitter.addEventListener('keydown', (event) => {
+        const step = event.shiftKey ? 8 : 2;
+        let next = resultSplitRatio;
+        if (event.key === 'ArrowLeft') next -= step;
+        else if (event.key === 'ArrowRight') next += step;
+        else if (event.key === 'Home') next = RESULT_SPLIT_MIN;
+        else if (event.key === 'End') next = RESULT_SPLIT_MAX;
+        else return;
+        event.preventDefault();
+        applyResultSplitRatio(next);
+        rememberSplit();
+    });
 }
 
 function resetResultPlayer() {
@@ -4118,14 +4120,35 @@ function applyResultMedia(taskContext) {
     setResultMediaCollapsed(false);
     const panel = byId('resultMediaPanel');
     if (!panel) return;
-    panel.classList.remove('is-audio');
+    panel.classList.remove('is-audio', 'is-placeholder');
+    const loadButton = byId('resultMediaLoadBtn');
+    if (loadButton) {
+        loadButton.hidden = true;
+        loadButton.disabled = false;
+        loadButton.textContent = '加载播放器';
+    }
     if (!currentMedia.available) {
-        // 只有链接的任务：面板先不出现，等第一次点时间轴再解析
-        panel.hidden = true;
+        // 只有链接的任务：打开笔记不偷偷联网，但把播放器的位置留下来，
+        // 点「加载播放器」或字幕时间才去解析 B 站流。
+        const playableLink = Boolean(currentSourceUrl)
+            && isBilibiliUrl(currentSourceUrl)
+            && !currentMedia.bili_multi_page;
+        if (!playableLink) {
+            panel.hidden = true;
+            setResultLayout();
+            return;
+        }
+        panel.hidden = false;
+        panel.classList.add('is-placeholder');
+        byId('resultVideo').hidden = true;
+        if (loadButton) loadButton.hidden = false;
+        setResultMediaStatus('点「加载播放器」或字幕时间开始播放');
+        setResultLayout();
         return;
     }
     if (!currentTaskId) {
         panel.hidden = true;
+        setResultLayout();
         return;
     }
     panel.hidden = false;
@@ -4134,6 +4157,7 @@ function applyResultMedia(taskContext) {
     video.hidden = false;
     video.src = `${API_BASE}/task/${encodeURIComponent(currentTaskId)}/media`;
     setResultMediaStatus('点字幕行或笔记里的时间可跳转');
+    setResultLayout();
 }
 
 function jumpToTime(seconds) {
@@ -4198,13 +4222,36 @@ function seekMediaElement(video, seconds) {
     video.addEventListener('canplay', start);
 }
 
+async function ensureResultBiliSession() {
+    if (resultBiliSession) return;
+    if (!resultBiliResolving) resultBiliResolving = resolveResultBiliSession();
+    setResultMediaStatus('正在连接 B 站视频…');
+    await resultBiliResolving;
+}
+
 async function openBiliResultPlayer(seconds) {
-    if (!resultBiliSession) {
-        if (!resultBiliResolving) resultBiliResolving = resolveResultBiliSession();
-        setResultMediaStatus('正在连接 B 站视频…');
-        await resultBiliResolving;
-    }
+    await ensureResultBiliSession();
     seekResultVideo(seconds);
+}
+
+// 结果区占位态上的「加载播放器」：和点时间轴走同一条解析路径，只是不跳时间
+async function loadResultBiliPlayer() {
+    const button = byId('resultMediaLoadBtn');
+    if (button) {
+        button.disabled = true;
+        button.textContent = '连接中…';
+    }
+    try {
+        await ensureResultBiliSession();
+    } catch (error) {
+        setResultMediaStatus(error.message);
+        showToast(error.message, 'error');
+    } finally {
+        if (button && !resultBiliSession) {
+            button.disabled = false;
+            button.textContent = '加载播放器';
+        }
+    }
 }
 
 async function resolveResultBiliSession() {
@@ -4217,7 +4264,7 @@ async function resolveResultBiliSession() {
         const response = await fetch(`${API_BASE}/bili-preview/resolve`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            // 不传 cookie：后端会退回本机加密保存的那份，和「网页预览」同一个口径
+            // 不传 cookie：后端会退回本机加密保存的那份登录态
             body: JSON.stringify({ video_url: currentSourceUrl }),
         });
         const payload = await response.json().catch(() => null);
@@ -4240,7 +4287,10 @@ function mountResultBiliPlayer(payload) {
     const video = byId('resultVideo');
     if (!video) throw new Error('播放器元素不存在，刷新页面后重试');
     video.hidden = false;
-    byId('resultMediaPanel').classList.remove('is-audio');
+    const panel = byId('resultMediaPanel');
+    panel.classList.remove('is-audio', 'is-placeholder');
+    const loadButton = byId('resultMediaLoadBtn');
+    if (loadButton) loadButton.hidden = true;
     setResultMediaCollapsed(false);
     if (!window.dashjs || !window.dashjs.MediaPlayer) {
         if (payload.fallback_url) {

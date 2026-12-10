@@ -588,7 +588,7 @@ class BiliPagesRequest(BaseModel):
 
 
 class BiliPreviewRequest(BaseModel):
-    """`POST /api/bili-preview/resolve` 的请求体：首页网页预览。"""
+    """`POST /api/bili-preview/resolve` 的请求体：结果区播放器解析 B 站流。"""
 
     video_url: str
     # 指定分 P（1 起）；缺省跟随链接 ?p=N，再缺省为 P1
@@ -1854,7 +1854,7 @@ async def preview_bilibili_pages(request: BiliPagesRequest) -> dict[str, Any]:
 
 @app.post("/api/bili-preview/resolve")
 async def resolve_bili_preview(request: BiliPreviewRequest) -> dict[str, Any]:
-    """首页粘贴链接后的网页预览：解析视频并建一个 DASH 预览会话。
+    """结果区播放器：解析 B 站视频并建一个 DASH 预览会话。
 
     与任务链路同一套凭据口径（显式传入 > 本机加密存储），但这里**不**降级成匿名：
     匿名播放会把「没登录」伪装成「解析失败」，用户看不出真正原因，所以没有凭据
