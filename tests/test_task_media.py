@@ -1,0 +1,111 @@
+"""结果区播放器的媒体接口。
+
+点时间轴跳转依赖这一条链路：任务目录里挑出浏览器能播的那份文件（``/api/task/{id}/media``），
+再让任务载荷告诉前端"这条任务有没有可播文件"。这里钉住三件容易回归的事：
+- Range 必须真的返回 206（拖动进度条靠它，整文件重下会卡住长视频）；
+- 任务目录里没有可播文件时是 404，而不是把 .mkv / .m4s 也当成能播；
+- 路径只从白名单里找，请求里的任务 ID 拼不出别的目录。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import main
+
+TASK_ID = "11111111-1111-1111-1111-111111111111"
+
+
+def make_task_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    directory = tmp_path / TASK_ID
+    directory.mkdir()
+    return directory
+
+
+def test_media_route_answers_range_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = make_task_dir(tmp_path, monkeypatch)
+    payload = bytes(range(64))
+    (directory / "preview.mp4").write_bytes(payload)
+    client = TestClient(main.app)
+
+    head = client.get(f"/api/task/{TASK_ID}/media")
+    assert head.status_code == 200
+    assert head.headers["content-type"] == "video/mp4"
+    assert head.headers["accept-ranges"] == "bytes"
+    assert head.content == payload
+
+    ranged = client.get(
+        f"/api/task/{TASK_ID}/media", headers={"Range": "bytes=10-19"}
+    )
+    assert ranged.status_code == 206
+    assert ranged.headers["content-range"] == "bytes 10-19/64"
+    assert ranged.content == payload[10:20]
+
+
+def test_media_route_prefers_the_original_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本地原文件比平台预览视频更适合回看：它带音轨、分辨率也高。"""
+    directory = make_task_dir(tmp_path, monkeypatch)
+    (directory / "preview.mp4").write_bytes(b"preview")
+    (directory / "input.mp4").write_bytes(b"original")
+    assert main.resolve_task_media(TASK_ID).name == "input.mp4"
+
+
+def test_media_route_skips_containers_the_browser_cannot_play(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """mkv 交出去只会得到黑框：跳过它继续找 preview.mp4；都不可播就 404。"""
+    directory = make_task_dir(tmp_path, monkeypatch)
+    (directory / "input.mkv").write_bytes(b"matroska")
+    (directory / "preview.mp4").write_bytes(b"preview")
+    assert main.resolve_task_media(TASK_ID).name == "preview.mp4"
+
+    (directory / "preview.mp4").unlink()
+    client = TestClient(main.app)
+    response = client.get(f"/api/task/{TASK_ID}/media")
+    assert response.status_code == 404
+    assert "没有可播放" in response.json()["detail"]
+
+
+def test_media_route_never_leaves_the_task_directory() -> None:
+    client = TestClient(main.app)
+    for task_id in ("..", "%2e%2e", "not-a-task"):
+        response = client.get(f"/api/task/{task_id}/media")
+        assert response.status_code in {400, 404}, task_id
+
+
+def test_media_descriptor_tells_audio_apart_from_video(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = make_task_dir(tmp_path, monkeypatch)
+    (directory / "input.m4a").write_bytes(b"aac")
+    media = main.describe_task_media(TASK_ID)
+    assert media == {
+        "available": True,
+        "kind": "audio",
+        "name": "input.m4a",
+        "bytes": 3,
+        "bili_multi_page": False,
+    }
+
+
+def test_task_payload_flags_multi_page_bilibili_tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """多 P 合并后的时间戳是跨 P 累计的，单 P 预览流对不上，前端据此不跳。"""
+    directory = make_task_dir(tmp_path, monkeypatch)
+    (directory / "preview.mp4").write_bytes(b"preview")
+    (directory / "task.json").write_text(
+        '{"task_id": "%s", "bili_pages": [{"page": 1, "part": "上"}]}' % TASK_ID,
+        encoding="utf-8",
+    )
+    task = {"task_id": TASK_ID, "status": "completed"}
+    media = main.task_status_payload(TASK_ID, task)["media"]
+    assert media["available"] is True
+    assert media["bili_multi_page"] is True

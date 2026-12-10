@@ -20,7 +20,7 @@ import zipfile
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import aiofiles
@@ -86,6 +86,7 @@ from .llm_summarizer import (
     normalize_endpoint_host,
     utf8_safe,
 )
+from . import bili_library
 from .bili_login import BiliLoginManager
 from .douyin_login import DouyinLoginManager
 from .transcript import (
@@ -214,10 +215,12 @@ SECURITY_HEADERS = {
     # 本机 KaTeX 渲染结果。注意 CSP 的 hash 与 'unsafe-inline' 并存时后者会被
     # 忽略，必须整体替换；此处与 frontend/index.html 的 meta 是两份独立生效的
     # CSP，改一处就要同步改另一处。
+    # img-src 放行 hdslb：收藏夹卡片要显示 B 站封面缩略图。只放开这一个图片 CDN，
+    # 仍然不允许任意站点的图片；封面本身经过后端挑字段，不接受用户给的 URL。
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; "
+        "img-src 'self' data: https://*.hdslb.com; connect-src 'self'; "
         "media-src 'self' blob:; object-src 'none'; "
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
@@ -591,6 +594,14 @@ class BiliPreviewRequest(BaseModel):
     # 指定分 P（1 起）；缺省跟随链接 ?p=N，再缺省为 P1
     page: int | None = None
     bilibili_cookie: BilibiliCookie | None = None
+
+
+class BiliLibraryRequest(BaseModel):
+    """素材库请求体：Cookie 可选，缺省用本机加密存储的那一份（与分 P 预览同口径）。"""
+
+    bilibili_cookie: BilibiliCookie | None = None
+    # 手动点「刷新」时带上：跳过模块内的短缓存，重新向 B 站要一份
+    refresh: bool = False
 
 
 def new_task(status: str = "pending", task_id: str | None = None) -> dict[str, Any]:
@@ -999,10 +1010,72 @@ async def submit_video_task(
     return {"task_id": task_id, "reused_task_id": reused_task_id}
 
 
+# 结果区播放器只认浏览器能直接解的容器：mkv / avi / m4s 交给 <video> 只会得到一块
+# 黑框，写成"可播"等于骗前端。类型也照例自己钉死，不交给操作系统的 mime 表。
+MEDIA_MIME_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+}
+AUDIO_MEDIA_SUFFIXES = frozenset({".m4a", ".mp3", ".wav", ".ogg", ".flac", ".aac"})
+
+
+def resolve_task_media(task_id: str) -> Path | None:
+    """这个任务里能交给 `<video>` 的那份媒体：本地原文件 > 平台预览视频 > 只剩音频。
+
+    文件名只从任务目录里按固定前缀找，不接受请求带来的路径片段；后缀不在
+    ``MEDIA_MIME_TYPES`` 里就跳过，继续看下一种（本地 .mkv 不该挡住 preview.mp4）。
+    """
+    try:
+        directory = task_directory(task_id)
+    except ValueError:
+        return None
+    for pattern in ("input.*", "preview.*", "audio.*"):
+        for candidate in sorted(directory.glob(pattern)):
+            if candidate.is_file() and candidate.suffix.lower() in MEDIA_MIME_TYPES:
+                return candidate
+    return None
+
+
+def describe_task_media(task_id: str, *, multi_page: bool = False) -> dict[str, Any]:
+    """结果区播放器要的元信息：本地有没有能播的文件、是不是合并过的多 P。
+
+    没有本地文件时并没有"不能跳"，前端还可以拿 ``source_url`` 去解析 B 站预览流；
+    ``bili_multi_page`` 是提醒它别跳：多 P 合并后的时间戳是跨 P 累计的，单 P 预览
+    对不上，跳过去会落到错的位置。
+    """
+    path = resolve_task_media(task_id)
+    if path is None:
+        return {
+            "available": False,
+            "kind": None,
+            "name": None,
+            "bytes": 0,
+            "bili_multi_page": multi_page,
+        }
+    return {
+        "available": True,
+        "kind": "audio" if path.suffix.lower() in AUDIO_MEDIA_SUFFIXES else "video",
+        "name": path.name,
+        "bytes": path.stat().st_size,
+        "bili_multi_page": multi_page,
+    }
+
+
 def task_status_payload(task_id: str, task: dict[str, Any]) -> dict[str, Any]:
     payload = {key: value for key, value in task.items() if not key.startswith("_")}
     payload["elapsed_seconds"] = task_elapsed_seconds(task)
     manifest = read_task_manifest(task_id)
+    payload["media"] = describe_task_media(
+        task_id, multi_page=bool(manifest.get("bili_pages"))
+    )
     source_url = str(manifest.get("source_url") or "")
     payload["source_url"] = source_url if source_url.startswith(("http://", "https://")) else None
     payload["uploaded_filename"] = payload.get("uploaded_filename") or manifest.get(
@@ -1139,6 +1212,23 @@ async def get_task_transcript(
         "segment_count": len(segments),
         "segments": segments,
     }
+
+
+@app.get("/api/task/{task_id}/media")
+async def get_task_media(task_id: str) -> FileResponse:
+    """把任务目录里那份媒体按 Range 发给结果区的 `<video>`。
+
+    路径只来自 :func:`resolve_task_media` 的白名单（任务目录 + 固定文件名），请求里
+    没有任何能拼进路径的片段；拖动进度条靠 206，不能把整个文件一次性塞回去。
+    """
+    path = resolve_task_media(task_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="这个任务没有可播放的本地视频")
+    return FileResponse(
+        path,
+        media_type=MEDIA_MIME_TYPES.get(path.suffix.lower(), "application/octet-stream"),
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/api/whisper-models")
@@ -1619,6 +1709,76 @@ async def save_bili_credentials(payload: BiliCredentialsPayload) -> dict[str, An
 async def clear_bili_credentials() -> dict[str, bool]:
     config_store.clear_bili_credentials()
     return {"saved": False}
+
+
+# ---- B 站素材库（收藏夹 / 稍后再看，只读） ----
+# 首页按钮点开的是「挑一条视频」，不是批量队列：选中后照样走 /api/summarize 的
+# 单条链路，所以这里只需要把列表读出来，不碰任务队列。
+
+
+def resolve_bili_library_cookie(
+    explicit: BilibiliCookie | None,
+) -> dict[str, str]:
+    """显式传入 > 本机加密存储；都没有就 401，前端据此显示「扫码登录」。
+
+    与 /api/bili-pages 的差别只在错误提示：那边会静默匿名重试，这边匿名必然
+    读不到个人列表，直接让用户去登录比"列表为空"诚实。
+    """
+    if explicit is not None:
+        return explicit.model_dump()
+    try:
+        cookie = config_store.load_bili_credentials()
+    except BiliCredentialsUnavailable as error:
+        raise HTTPException(status_code=401, detail=str(error)) from error
+    if not cookie:
+        raise HTTPException(
+            status_code=401, detail="还没有登录 B 站：请先在设置里扫码登录，再打开收藏夹。"
+        )
+    return cookie
+
+
+async def bili_library_call(
+    fetch: Callable[[], dict[str, Any]], refresh: bool = False
+) -> dict[str, Any]:
+    if refresh:
+        bili_library.reset_cache()
+    try:
+        return await asyncio.to_thread(fetch)
+    except bili_library.BiliLibraryError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from error
+
+
+@app.post("/api/bili-library/folders")
+async def bili_library_folders(payload: BiliLibraryRequest) -> dict[str, Any]:
+    """当前账号的收藏夹清单（含私密夹）。"""
+    cookie = resolve_bili_library_cookie(payload.bilibili_cookie)
+    return await bili_library_call(
+        lambda: bili_library.list_folders(cookie), payload.refresh
+    )
+
+
+@app.post("/api/bili-library/folder/{media_id}")
+async def bili_library_folder_items(
+    media_id: int,
+    payload: BiliLibraryRequest,
+    page: int = 1,
+    order: str = "mtime",
+) -> dict[str, Any]:
+    """某个收藏夹的一页内容（20 条/页，`has_more` 决定还要不要翻）。"""
+    cookie = resolve_bili_library_cookie(payload.bilibili_cookie)
+    return await bili_library_call(
+        lambda: bili_library.folder_items(cookie, media_id, page, order),
+        payload.refresh,
+    )
+
+
+@app.post("/api/bili-library/watch-later")
+async def bili_library_watch_later(payload: BiliLibraryRequest) -> dict[str, Any]:
+    """稍后再看：接口一次给全量，没有分页。"""
+    cookie = resolve_bili_library_cookie(payload.bilibili_cookie)
+    return await bili_library_call(
+        lambda: bili_library.watch_later(cookie), payload.refresh
+    )
 
 
 def previous_bili_pages(normalized_url: str) -> list[int] | None:

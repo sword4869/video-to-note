@@ -6,7 +6,7 @@
     <!-- style-src 放开 inline style：KaTeX 产物的上下标/矩阵定位全靠 inline style 属性
          （模型内容仍被 DOMPurify 剥掉 style，放行的只有本机生成的 KaTeX 输出）。
          注意 hash 与 'unsafe-inline' 并存时后者会被忽略，必须整个替换。 -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.hdslb.com; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'">
     <title>VideoToNo - 本地视频笔记</title>
     <link rel="icon" href="/favicon.ico">
     <script src="theme-bootstrap.js"></script>
@@ -101,6 +101,10 @@
                     <input type="file" id="localFile" accept="video/*,audio/*">
                     <span id="filePickerLabel">选择媒体文件</span>
                 </label>
+                <button id="biliLibraryBtn" class="button secondary bili-library-button" type="button" title="从 B 站收藏夹或稍后再看里挑一个视频，选中即填入链接并预览">
+                    <span class="bili-library-mark" aria-hidden="true">B</span>
+                    <span>收藏夹</span>
+                </button>
                 <button id="submitBtn" class="button primary submit-button" type="button">
                     <span class="button-spinner" aria-hidden="true"></span>
                     <span class="btn-text">开始生成</span>
@@ -270,6 +274,18 @@
                 <span id="outputPathLabel">输出文件已保存在</span>
                 <code id="outputPath"></code>
                 <span id="taskDirNotice" hidden> · 任务目录 <code id="taskDirPath"></code></span>
+            </div>
+            <!-- 结果区播放器：点字幕行或笔记里的时间就能跳到这里播放。本地媒体
+                 （上传的原文件 / 跑过 OCR 或截图留下的 preview.mp4 / 只剩音频）
+                 直接喂 <video>；只有 B 站链接的任务在第一次点时间轴时才去解析
+                 DASH 会话（要登录态、要联网），打开笔记本身不偷偷联网。 -->
+            <div id="resultMediaPanel" class="result-media" hidden>
+                <div class="result-media-head">
+                    <span class="result-media-title">跟随播放</span>
+                    <span id="resultMediaHint" class="result-media-hint" role="status" aria-live="polite"></span>
+                    <button id="resultMediaToggle" class="result-media-toggle" type="button" aria-expanded="true" title="收起播放器">收起</button>
+                </div>
+                <video id="resultVideo" class="result-video" controls playsinline preload="metadata"></video>
             </div>
             <article id="markdownContent" class="markdown-body"></article>
         </section>
@@ -514,7 +530,42 @@
     </div>
 </div>
 
+<div id="biliLibModal" class="modal-backdrop bili-lib-modal" hidden>
+    <div class="bili-lib-card" role="dialog" aria-modal="true" aria-labelledby="biliLibTitle">
+        <header class="bili-lib-head">
+            <div class="bili-lib-heading">
+                <span class="bili-lib-logo" aria-hidden="true">B</span>
+                <div>
+                    <h2 id="biliLibTitle">B 站收藏夹</h2>
+                    <p id="biliLibUser" class="bili-lib-sub">读取本机扫码登录的 B 站账号</p>
+                </div>
+            </div>
+            <div class="bili-lib-head-actions">
+                <button id="biliLibRefreshBtn" class="button ghost compact-button" type="button" title="重新读取收藏夹（有缓存，通常很快）">刷新</button>
+                <button id="biliLibCloseBtn" class="settings-close" type="button" aria-label="关闭收藏夹" title="关闭收藏夹（Esc）">×</button>
+            </div>
+        </header>
+        <div class="bili-lib-toolbar">
+            <div id="biliLibTabs" class="bili-lib-tabs" role="tablist" aria-label="素材来源">
+                <button id="biliLibTabFav" type="button" role="tab" data-bili-tab="fav" aria-selected="true">收藏夹</button>
+                <button id="biliLibTabLater" type="button" role="tab" data-bili-tab="later" aria-selected="false">稍后再看</button>
+            </div>
+            <select id="biliLibFolderSelect" aria-label="选择收藏夹"></select>
+            <span id="biliLibCount" class="bili-lib-count"></span>
+        </div>
+        <div id="biliLibBody" class="bili-lib-body">
+            <p id="biliLibStatus" class="bili-lib-status">正在读取…</p>
+            <div id="biliLibGrid" class="bili-lib-grid" hidden></div>
+            <button id="biliLibMoreBtn" class="button ghost compact-button bili-lib-more" type="button" hidden>加载更多</button>
+            <div id="biliLibLogin" class="bili-lib-login" hidden>
+                <span>读取收藏夹需要先登录 B 站（扫码后凭据只留在本机）。</span>
+                <button id="biliLibLoginBtn" class="button secondary" type="button">扫码登录</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261210-3"></script>
+<script src="script.js?v=20261210-5"></script>
 </body>
 </html>

@@ -289,6 +289,13 @@ function bindEvents() {
     bindListener('cancelTaskBtn', 'click', cancelCurrentTask);
     bindListener('downloadMdBtn', 'click', downloadSummary);
     bindListener('copyNoteBtn', 'click', copyFullNote);
+    // 时间轴用事件委托：正文每次重渲染都换一批节点，逐个绑监听会漏掉新的那些
+    bindListener('markdownContent', 'click', onMarkdownContentClick);
+    bindListener('resultMediaToggle', 'click', () => {
+        const panel = byId('resultMediaPanel');
+        setResultMediaCollapsed(!panel.classList.contains('is-collapsed'));
+    });
+    bindResultVideoEvents();
     bindListener('showTranscriptTimeline', 'change', handleTranscriptTimelineChange);
     bindListener('formatSelect', 'change', toggleImageLayout);
     bindListener('refreshRecentTasksBtn', 'click', () => loadRecentTasks());
@@ -380,6 +387,7 @@ function bindEvents() {
     });
     initThemeControl();
     initSettingsModal();
+    initBiliLibrary();
     window.addEventListener('beforeunload', () => {
         stopPolling();
         stopElapsedTimer();
@@ -610,7 +618,7 @@ async function openRecentTask(taskId) {
         maybeShowAsrModelAdvice(task);
 
         if (task.status === 'completed') {
-            await completeTask(task.result, task.elapsed_seconds, task.download_name);
+            await completeTask(task.result, task.elapsed_seconds, task.download_name, task);
         } else if (['queued', 'processing', 'cancelling'].includes(task.status)) {
             setTaskActive(true);
             startElapsedTimer(task.elapsed_seconds);
@@ -2034,6 +2042,373 @@ function hideBiliPreview() {
     if (loginRow) loginRow.hidden = true;
 }
 
+// ---- B 站素材库（收藏夹 / 稍后再看） ----
+// 面板只做「挑一条」：选中后把链接填进输入框，后面完全复用现有的分 P 面板与网页
+// 预览（后端 DASH 代理），所以这里不碰任务队列，也不需要在弹窗里再造一个播放器。
+// 列表由后端缓存 + 限速；这里只负责画卡片、翻页和"选中即填入"。
+const BILI_LIB_CHUNK = 40;
+let biliLibState = {
+    tab: 'fav',
+    folders: [],
+    folderId: null,
+    page: 0,
+    hasMore: false,
+    items: [],
+    rendered: 0,
+    total: 0,
+    loading: false,
+    token: 0,
+};
+
+function biliLibraryOpen() {
+    const modal = byId('biliLibModal');
+    return Boolean(modal) && !modal.hidden;
+}
+
+function initBiliLibrary() {
+    bindListener('biliLibraryBtn', 'click', openBiliLibrary);
+    bindListener('biliLibCloseBtn', 'click', closeBiliLibrary);
+    bindListener('biliLibRefreshBtn', 'click', () => {
+        // 刷新要连收藏夹清单一起重取：否则新收藏的夹子不会出现
+        biliLibState.folders = [];
+        loadBiliLibrary(true, true);
+    });
+    bindListener('biliLibMoreBtn', 'click', () => {
+        if (biliLibState.rendered < biliLibState.items.length) {
+            appendBiliLibraryChunk();
+            updateBiliLibraryMore();
+            return;
+        }
+        loadBiliLibrary(false);
+    });
+    bindListener('biliLibLoginBtn', 'click', () => {
+        closeBiliLibrary();
+        // 扫码二维码就在设置的第一屏，进来就能扫
+        openSettingsModal('bili');
+        startBiliLogin();
+    });
+    bindListener('biliLibFolderSelect', 'change', () => {
+        biliLibState.folderId = Number(byId('biliLibFolderSelect').value) || null;
+        loadBiliLibrary(true);
+    });
+    const tabs = byId('biliLibTabs');
+    if (tabs) {
+        tabs.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-bili-tab]');
+            if (button) switchBiliLibraryTab(button.dataset.biliTab);
+        });
+    }
+    const grid = byId('biliLibGrid');
+    if (grid) {
+        // 卡片是按钮：点整张卡就是"选中"，不必再放一个播放图标
+        grid.addEventListener('click', (event) => {
+            const card = event.target.closest('[data-bili-url]');
+            if (!card) return;
+            if (card.classList.contains('is-missing')) {
+                showToast('这条稿件已经失效，换一条吧', 'error');
+                return;
+            }
+            pickBiliLibraryItem(card.dataset.biliUrl, card.dataset.biliTitle);
+        });
+    }
+    const modal = byId('biliLibModal');
+    if (modal) {
+        modal.addEventListener('click', (event) => {
+            if (event.target === modal) closeBiliLibrary();
+        });
+    }
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !biliLibraryOpen()) return;
+        // 叠在上面的弹窗（更新提示 / 模型下载）还没关时，Esc 先留给它
+        if (!document.querySelector('.modal-backdrop:not([hidden]) .modal-card')) closeBiliLibrary();
+    });
+}
+
+function openBiliLibrary() {
+    const modal = byId('biliLibModal');
+    if (!modal) return;
+    // 素材库只产出 B 站链接：先把来源切回「视频链接」，否则提交时会拿本地文件去校验
+    if (byId('sourceType').value !== 'url') {
+        byId('sourceType').value = 'url';
+        toggleSourceType();
+    }
+    modal.hidden = false;
+    document.body.classList.add('settings-open');
+    setPageInert(true);
+    selectBiliLibraryTab(biliLibState.tab);
+    const closeButton = byId('biliLibCloseBtn');
+    if (closeButton) closeButton.focus({ preventScroll: true });
+    loadBiliLibrary(true);
+}
+
+function closeBiliLibrary() {
+    const modal = byId('biliLibModal');
+    if (!modal || modal.hidden) return;
+    biliLibState.token += 1;
+    biliLibState.loading = false;
+    modal.hidden = true;
+    document.body.classList.remove('settings-open');
+    setPageInert(false);
+}
+
+function selectBiliLibraryTab(tab) {
+    biliLibState.tab = tab === 'later' ? 'later' : 'fav';
+    const favTab = byId('biliLibTabFav');
+    const laterTab = byId('biliLibTabLater');
+    if (favTab) favTab.setAttribute('aria-selected', String(biliLibState.tab === 'fav'));
+    if (laterTab) laterTab.setAttribute('aria-selected', String(biliLibState.tab === 'later'));
+    const select = byId('biliLibFolderSelect');
+    if (select) select.hidden = biliLibState.tab !== 'fav';
+}
+
+function switchBiliLibraryTab(tab) {
+    if (biliLibState.tab === tab) return;
+    selectBiliLibraryTab(tab);
+    loadBiliLibrary(true);
+}
+
+function resetBiliLibraryView() {
+    biliLibState.items = [];
+    biliLibState.rendered = 0;
+    biliLibState.page = 0;
+    biliLibState.hasMore = false;
+    biliLibState.total = 0;
+    const grid = byId('biliLibGrid');
+    if (grid) {
+        grid.innerHTML = '';
+        grid.hidden = true;
+    }
+    const login = byId('biliLibLogin');
+    if (login) login.hidden = true;
+    setBiliLibraryStatus('正在读取…');
+    updateBiliLibraryMore();
+}
+
+async function loadBiliLibrary(reset, refresh = false) {
+    if (!biliLibraryOpen() || biliLibState.loading) return;
+    const token = ++biliLibState.token;
+    biliLibState.loading = true;
+    if (reset) resetBiliLibraryView();
+    try {
+        if (biliLibState.tab === 'fav') {
+            if (!(await ensureBiliLibraryFolders(token, refresh))) return;
+            const page = reset ? 1 : biliLibState.page + 1;
+            await loadBiliLibraryFolderPage(token, page, refresh);
+        } else {
+            await loadBiliLibraryWatchLater(token, refresh);
+        }
+    } finally {
+        if (token === biliLibState.token) {
+            biliLibState.loading = false;
+            updateBiliLibraryMore();
+        }
+    }
+}
+
+async function ensureBiliLibraryFolders(token, refresh = false) {
+    if (biliLibState.folders.length) return true;
+    const payload = await biliLibraryRequest('/bili-library/folders', refresh);
+    if (token !== biliLibState.token || !payload) return false;
+    biliLibState.folders = Array.isArray(payload.folders) ? payload.folders : [];
+    const user = payload.user || {};
+    const userLabel = byId('biliLibUser');
+    if (userLabel) {
+        userLabel.textContent = user.name
+            ? `${user.name}（mid ${user.mid}）`
+            : '已登录的 B 站账号';
+    }
+    renderBiliLibraryFolders();
+    return true;
+}
+
+function renderBiliLibraryFolders() {
+    const select = byId('biliLibFolderSelect');
+    if (!select) return;
+    select.innerHTML = '';
+    biliLibState.folders.forEach((folder) => {
+        const option = document.createElement('option');
+        option.value = String(folder.id);
+        option.textContent = `${folder.title}（${folder.count}）`;
+        select.append(option);
+    });
+    const known = biliLibState.folders.some((folder) => folder.id === biliLibState.folderId);
+    if (!known) biliLibState.folderId = biliLibState.folders[0]?.id ?? null;
+    if (biliLibState.folderId != null) select.value = String(biliLibState.folderId);
+}
+
+async function loadBiliLibraryFolderPage(token, page, refresh = false) {
+    if (!biliLibState.folderId) {
+        setBiliLibraryStatus('这个账号还没有收藏夹。');
+        return;
+    }
+    const folderId = biliLibState.folderId;
+    const payload = await biliLibraryRequest(`/bili-library/folder/${folderId}?page=${page}`, refresh);
+    if (token !== biliLibState.token || !payload) return;
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (page <= 1) biliLibState.items = [];
+    biliLibState.items = biliLibState.items.concat(items);
+    biliLibState.page = Number(payload.page) || page;
+    biliLibState.hasMore = Boolean(payload.has_more);
+    biliLibState.total = Number(payload.folder && payload.folder.total) || biliLibState.items.length;
+    if (!biliLibState.items.length) {
+        setBiliLibraryStatus('这个收藏夹还是空的。');
+        return;
+    }
+    setBiliLibraryStatus('');
+    appendBiliLibraryChunk(items.length);
+}
+
+async function loadBiliLibraryWatchLater(token, refresh = false) {
+    const payload = await biliLibraryRequest('/bili-library/watch-later', refresh);
+    if (token !== biliLibState.token || !payload) return;
+    biliLibState.items = Array.isArray(payload.items) ? payload.items : [];
+    biliLibState.total = Number(payload.total) || biliLibState.items.length;
+    biliLibState.page = 1;
+    biliLibState.hasMore = false;
+    if (!biliLibState.items.length) {
+        setBiliLibraryStatus('稍后再看是空的。');
+        return;
+    }
+    setBiliLibraryStatus('');
+    appendBiliLibraryChunk(BILI_LIB_CHUNK);
+}
+
+// 一次只往 DOM 里放一批：稍后再看可能有近千条，全量渲染会明显拖慢弹窗
+function appendBiliLibraryChunk(limit = BILI_LIB_CHUNK) {
+    const grid = byId('biliLibGrid');
+    if (!grid) return;
+    const start = biliLibState.rendered;
+    const end = Math.min(start + Math.max(1, limit), biliLibState.items.length);
+    if (end <= start) return;
+    const fragment = document.createDocumentFragment();
+    for (let index = start; index < end; index += 1) {
+        fragment.append(buildBiliLibraryCard(biliLibState.items[index]));
+    }
+    grid.append(fragment);
+    grid.hidden = false;
+    biliLibState.rendered = end;
+}
+
+function buildBiliLibraryCard(item) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `bili-lib-item${item.available ? '' : ' is-missing'}`;
+    card.dataset.biliUrl = item.url;
+    card.dataset.biliTitle = item.title;
+    card.title = item.available ? item.title : `${item.title}（已失效，无法播放）`;
+    const duration = formatPageDuration(item.duration);
+    const progress = item.progress > 0 ? formatPageDuration(item.progress) : '';
+    const cover = safeImageUrl(item.cover);
+    card.innerHTML = `
+        <span class="bili-lib-thumb">
+            ${cover ? `<img src="${cover}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+            ${duration ? `<span class="bili-lib-duration">${escapeHtml(duration)}</span>` : ''}
+            ${progress ? `<span class="bili-lib-progress">看到 ${escapeHtml(progress)}</span>` : ''}
+        </span>
+        <span class="bili-lib-info">
+            <strong>${escapeHtml(item.title || '（无标题）')}</strong>
+            <small>${escapeHtml(item.available ? item.owner || '' : '已失效')}</small>
+        </span>`;
+    return card;
+}
+
+function safeImageUrl(value) {
+    const text = String(value || '').trim();
+    return /^https?:\/\//i.test(text) ? escapeHtml(text) : '';
+}
+
+async function biliLibraryRequest(path, refresh = false) {
+    const body = {};
+    if (refresh) body.refresh = true;
+    // 与分 P 预览同一口径：填了但没保存的凭据也照用，免得"刚扫码没保存"读不到列表
+    const sessdata = byId('sessdata').value.trim();
+    if (sessdata) {
+        body.bilibili_cookie = {
+            sessdata,
+            bili_jct: byId('biliJct').value.trim(),
+            buvid3: byId('buvid3').value.trim()
+        };
+    }
+    let response;
+    try {
+        response = await fetch(`${API_BASE}${path}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+    } catch {
+        showBiliLibraryError('读取失败：本机后端没有响应');
+        return null;
+    }
+    let payload = null;
+    try {
+        payload = await response.json();
+    } catch {
+        payload = null;
+    }
+    if (!response.ok) {
+        const detail = payload && payload.detail ? String(payload.detail) : '读取 B 站列表失败';
+        showBiliLibraryError(detail, response.status === 401);
+        return null;
+    }
+    return payload;
+}
+
+function showBiliLibraryError(message, needLogin = false) {
+    setBiliLibraryStatus(message);
+    const login = byId('biliLibLogin');
+    if (login) login.hidden = !needLogin;
+    // 已经有卡片时不把列表藏掉：风控往往只影响"下一页"
+    if (!biliLibState.rendered) {
+        const grid = byId('biliLibGrid');
+        if (grid) grid.hidden = true;
+    }
+}
+
+function setBiliLibraryStatus(message) {
+    const status = byId('biliLibStatus');
+    if (!status) return;
+    status.textContent = message || '';
+    status.hidden = !message;
+}
+
+function updateBiliLibraryMore() {
+    const button = byId('biliLibMoreBtn');
+    if (button) {
+        const localMore = biliLibState.rendered < biliLibState.items.length;
+        button.hidden = !(localMore || (biliLibState.tab === 'fav' && biliLibState.hasMore));
+    }
+    const count = byId('biliLibCount');
+    if (!count) return;
+    const total = biliLibState.total || biliLibState.items.length;
+    if (!total) {
+        count.textContent = '';
+        return;
+    }
+    count.textContent = biliLibState.rendered < total
+        ? `共 ${total} 个 · 已显示 ${biliLibState.rendered}`
+        : `共 ${total} 个`;
+}
+
+// 选中即填入：关掉面板 → 写链接 → 立刻解析预览（不等 800ms 防抖）
+function pickBiliLibraryItem(url, title) {
+    if (!url) return;
+    closeBiliLibrary();
+    if (byId('sourceType').value !== 'url') {
+        byId('sourceType').value = 'url';
+        toggleSourceType();
+    }
+    byId('videoUrl').value = url;
+    resetSubmitLabel();
+    updateBiliHint();
+    window.clearTimeout(biliPreviewDebounce);
+    resolveBiliPreview(url, 0);
+    scheduleBiliPagesPreview();
+    const panel = byId('biliPreviewPanel');
+    if (panel) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    showToast(`已选中：${title || url}`, 'info');
+}
+
 function setBiliPagesSelection(mode) {
     const boxes = byId('biliPagesList').querySelectorAll('input[type="checkbox"]');
     boxes.forEach((box) => {
@@ -3054,7 +3429,7 @@ async function pollTask(taskId) {
         maybeShowAsrModelAdvice(task);
 
         if (task.status === 'completed') {
-            await completeTask(task.result, task.elapsed_seconds, task.download_name);
+            await completeTask(task.result, task.elapsed_seconds, task.download_name, task);
             return;
         }
         if (task.status === 'failed') {
@@ -3140,6 +3515,13 @@ function resetTaskView() {
     currentMarkdown = '';
     currentHtml = '';
     currentDownloadName = '';
+    currentMedia = null;
+    currentSourceUrl = '';
+    resetResultPlayer();
+    transcriptRows = [];
+    activeTranscriptRow = null;
+    const mediaPanel = byId('resultMediaPanel');
+    if (mediaPanel) mediaPanel.hidden = true;
     setTranscriptTaskView(false);
     byId('progressArea').hidden = false;
     byId('resultArea').hidden = true;
@@ -3170,12 +3552,12 @@ function setTranscriptTaskView(on) {
     byId('regenerateBtn').textContent = isTranscriptTask ? '基于字幕稿生成笔记' : '基于转录重新生成';
 }
 
-async function completeTask(result, elapsedSeconds = null, downloadName = '') {
+async function completeTask(result, elapsedSeconds = null, downloadName = '', taskContext = null) {
     dismissAsrModelAdvice();
     stopPolling();
     currentDownloadName = typeof downloadName === 'string' ? downloadName.trim() : '';
     stopElapsedTimer(elapsedSeconds ?? result?.processing_seconds ?? null);
-    if (!await showResult(result)) return;
+    if (!await showResult(result, taskContext)) return;
     setTaskActive(false);
     updateProgress(100);
     updateStep(7);
@@ -3502,7 +3884,7 @@ function createLogEntry(message, type = 'info', includeTime = false) {
     return entry;
 }
 
-async function showResult(result) {
+async function showResult(result, taskContext = null) {
     if (!result || typeof result !== 'object') {
         failTask('任务完成，但后端未返回可用的结果');
         return false;
@@ -3527,6 +3909,9 @@ async function showResult(result) {
     }
 
     currentMarkdown = markdown;
+    // 先定播放器（有没有本地媒体、是不是 B 站链接），再渲染正文：时间轴渲不渲染成
+    // 可点击按钮取决于它，顺序反了就会得到一排点了没反应的按钮。
+    applyResultMedia(taskContext);
     const content = byId('markdownContent');
     if (transcript) {
         currentHtml = '';
@@ -3534,6 +3919,7 @@ async function showResult(result) {
     } else {
         currentHtml = replaceImagePaths(markdown);
         content.innerHTML = renderMarkdown(currentHtml);
+        decorateNoteTimestamps(content);
     }
     byId('resultArea').hidden = false;
     byId('downloadMdBtn').disabled = false;
@@ -3569,8 +3955,11 @@ async function fetchTranscriptText() {
 
 // 一行一段字幕渲染成一行 DOM：时间轴单独成列，正文用 textContent 注入（不过 marked，
 // 也没有 HTML 拼接），所以不需要再过一遍 DOMPurify。
+// 有可播媒体时时间轴渲染成 <button>（点一下跳到对应时间）；没有就保持 <time> 纯文本，
+// 不留一个点了没反应的假按钮。
 function renderTranscript(content, text) {
     const rows = [];
+    const timedRows = [];
     text.split(/\r?\n/).forEach((rawLine) => {
         const line = rawLine.trim();
         if (!line) return;
@@ -3592,14 +3981,361 @@ function renderTranscript(content, text) {
         }
         const row = document.createElement('div');
         row.className = 'transcript-line';
-        const time = document.createElement('time');
+        const range = parseTimeRange(timed[1]);
+        const jumpable = Boolean(range) && canJumpToTime();
+        const time = document.createElement(jumpable ? 'button' : 'time');
+        if (jumpable) {
+            time.type = 'button';
+            time.className = 'transcript-time';
+            time.dataset.start = String(range.start);
+            time.title = `跳到 ${timed[1].trim()}`;
+        }
         time.textContent = `[${timed[1]}]`;
         const body = document.createElement('span');
         body.textContent = timed[2];
         row.append(time, body);
+        if (range) {
+            timedRows.push({
+                start: range.start,
+                end: range.end === null ? range.start : range.end,
+                el: row,
+            });
+        }
         rows.push(row);
     });
+    transcriptRows = timedRows;
+    activeTranscriptRow = null;
     content.replaceChildren(...rows);
+}
+
+// ---- 结果区播放器：点时间轴跳到对应位置 ----
+// 两条来源：本机文件（上传的原始视频 / 跑过 OCR 或截图留下的 preview.mp4 / 只剩音频
+// 的 input.m4a）直接喂 <video>；只有链接、没有本地文件的任务走 B 站预览会话，和输入框
+// 下面那个「网页预览」共用后端 DASH 代理与同一份登录态。后者是懒加载的：打开一条历史
+// 笔记不该顺手发起一次网络请求。
+let currentMedia = null;
+let currentSourceUrl = '';
+let resultVideoPlayer = null; // dash.js 实例（只给 B 站流用）
+let resultBiliSession = null; // 已解析的预览会话
+let resultBiliResolving = null; // 正在解析的 Promise：连点几行时间轴时只解析一次
+let transcriptRows = []; // [{ start, end, el }]，按起点升序
+let activeTranscriptRow = null;
+
+const CLOCK_RE = /^(\d{1,3}):(\d{2})(?::(\d{2}))?$/;
+// 笔记正文里的时间戳：只认方括号包起来的 [MM:SS] / [HH:MM:SS] / [起-终]，
+// 免得把 "12:30 开会" 这种正文里的时间也变成跳转按钮。
+const NOTE_CLOCK_SOURCE = String.raw`\[(\d{1,3}:\d{2}(?::\d{2})?)(?:\s*[-–—~]\s*(\d{1,3}:\d{2}(?::\d{2})?))?\]`;
+
+function parseClock(value) {
+    const match = String(value || '').trim().match(CLOCK_RE);
+    if (!match) return null;
+    const hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    if (match[3] !== undefined) {
+        return hours * 3600 + minutes * 60 + Number(match[3]);
+    }
+    return hours * 60 + minutes;
+}
+
+function parseTimeRange(label) {
+    const parts = String(label || '').split(/\s*[-–—~]\s*/);
+    const start = parseClock(parts[0]);
+    if (start === null) return null;
+    const end = parts.length > 1 ? parseClock(parts[1]) : null;
+    return { start, end };
+}
+
+function normalizeMedia(value) {
+    const media = value && typeof value === 'object' ? value : {};
+    return {
+        available: Boolean(media.available),
+        kind: media.kind === 'audio' ? 'audio' : (media.kind === 'video' ? 'video' : null),
+        bili_multi_page: Boolean(media.bili_multi_page),
+    };
+}
+
+// 现在点时间轴能不能跳：有本地文件必跳；B 站单 P 任务可以按需去解析预览流；
+// 多 P 合并的字幕时间戳是跨 P 累计的，单 P 预览对不上，宁可不给按钮。
+function canJumpToTime() {
+    if (currentMedia && currentMedia.available) return true;
+    return Boolean(
+        currentSourceUrl
+        && isBilibiliUrl(currentSourceUrl)
+        && !(currentMedia && currentMedia.bili_multi_page)
+    );
+}
+
+function setResultMediaStatus(message) {
+    const hint = byId('resultMediaHint');
+    if (hint) hint.textContent = message || '';
+}
+
+function setResultMediaCollapsed(collapsed) {
+    const panel = byId('resultMediaPanel');
+    if (!panel) return;
+    panel.classList.toggle('is-collapsed', Boolean(collapsed));
+    const button = byId('resultMediaToggle');
+    if (!button) return;
+    button.setAttribute('aria-expanded', String(!collapsed));
+    button.textContent = collapsed ? '展开' : '收起';
+    button.title = collapsed ? '展开播放器' : '收起播放器';
+}
+
+function resetResultPlayer() {
+    if (resultVideoPlayer) {
+        try {
+            resultVideoPlayer.reset();
+        } catch {
+            // 已经销毁过就算了，这里只是清理
+        }
+        resultVideoPlayer = null;
+    }
+    resultBiliSession = null;
+    resultBiliResolving = null;
+    const video = byId('resultVideo');
+    if (video) {
+        try {
+            video.pause();
+        } catch {
+            // 还没开始播
+        }
+        video.removeAttribute('src');
+        video.load();
+        video.hidden = false;
+    }
+    setResultMediaStatus('');
+}
+
+// 切换任务时先把这个任务的媒体状态换掉，再渲染正文——时间轴要不要渲染成按钮
+// 取决于它，顺序反了就会得到一排点了没反应的按钮。
+function applyResultMedia(taskContext) {
+    const context = taskContext && typeof taskContext === 'object' ? taskContext : {};
+    currentMedia = normalizeMedia(context.media);
+    currentSourceUrl = typeof context.source_url === 'string' ? context.source_url : '';
+    transcriptRows = [];
+    activeTranscriptRow = null;
+    resetResultPlayer();
+    setResultMediaCollapsed(false);
+    const panel = byId('resultMediaPanel');
+    if (!panel) return;
+    panel.classList.remove('is-audio');
+    if (!currentMedia.available) {
+        // 只有链接的任务：面板先不出现，等第一次点时间轴再解析
+        panel.hidden = true;
+        return;
+    }
+    if (!currentTaskId) {
+        panel.hidden = true;
+        return;
+    }
+    panel.hidden = false;
+    panel.classList.toggle('is-audio', currentMedia.kind === 'audio');
+    const video = byId('resultVideo');
+    video.hidden = false;
+    video.src = `${API_BASE}/task/${encodeURIComponent(currentTaskId)}/media`;
+    setResultMediaStatus('点字幕行或笔记里的时间可跳转');
+}
+
+function jumpToTime(seconds) {
+    if (!Number.isFinite(seconds)) return;
+    if (currentMedia && currentMedia.available) {
+        seekResultVideo(seconds);
+        return;
+    }
+    if (currentSourceUrl && isBilibiliUrl(currentSourceUrl)) {
+        openBiliResultPlayer(seconds).catch((error) => {
+            setResultMediaStatus(error.message);
+            showToast(error.message, 'error');
+        });
+        return;
+    }
+    showToast('这条任务没有可播放的视频，无法跳转', 'error');
+}
+
+function seekResultVideo(seconds) {
+    const video = byId('resultVideo');
+    if (!video) return;
+    seekMediaElement(video, seconds);
+    highlightTranscriptAt(seconds);
+}
+
+// 元数据没到就写 currentTime 会被浏览器忽略：等 loadedmetadata / canplay 再来一次，
+// 再加一个兜底超时，避免那次事件因为缓存或格式问题一直不来。
+function seekMediaElement(video, seconds) {
+    const target = Math.max(0, seconds);
+    const apply = () => {
+        try {
+            video.currentTime = target;
+        } catch {
+            return;
+        }
+        const playing = video.play();
+        if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+    };
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+        apply();
+        return;
+    }
+    let timer = 0;
+    const start = () => {
+        window.clearTimeout(timer);
+        video.removeEventListener('loadedmetadata', start);
+        video.removeEventListener('canplay', start);
+        apply();
+    };
+    timer = window.setTimeout(start, 8000);
+    video.addEventListener('loadedmetadata', start);
+    video.addEventListener('canplay', start);
+}
+
+async function openBiliResultPlayer(seconds) {
+    if (!resultBiliSession) {
+        if (!resultBiliResolving) resultBiliResolving = resolveResultBiliSession();
+        setResultMediaStatus('正在连接 B 站视频…');
+        await resultBiliResolving;
+    }
+    seekResultVideo(seconds);
+}
+
+async function resolveResultBiliSession() {
+    const panel = byId('resultMediaPanel');
+    if (panel) panel.hidden = false;
+    const video = byId('resultVideo');
+    resetResultPlayer();
+    if (video) video.hidden = true;
+    try {
+        const response = await fetch(`${API_BASE}/bili-preview/resolve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            // 不传 cookie：后端会退回本机加密保存的那份，和「网页预览」同一个口径
+            body: JSON.stringify({ video_url: currentSourceUrl }),
+        });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+            throw new Error(
+                (payload && payload.detail) || 'B 站没有返回可播放的地址（可能需要在设置里扫码登录）'
+            );
+        }
+        if (!payload || !payload.manifest_url) throw new Error('B 站没有返回可播放的流');
+        mountResultBiliPlayer(payload);
+    } catch (error) {
+        if (panel) panel.hidden = false;
+        throw error instanceof Error ? error : new Error(String(error));
+    } finally {
+        resultBiliResolving = null;
+    }
+}
+
+function mountResultBiliPlayer(payload) {
+    const video = byId('resultVideo');
+    if (!video) throw new Error('播放器元素不存在，刷新页面后重试');
+    video.hidden = false;
+    byId('resultMediaPanel').classList.remove('is-audio');
+    setResultMediaCollapsed(false);
+    if (!window.dashjs || !window.dashjs.MediaPlayer) {
+        if (payload.fallback_url) {
+            video.src = payload.fallback_url;
+            video.load();
+            resultBiliSession = payload;
+            setResultMediaStatus('兼容播放（点时间轴跳转）');
+            return;
+        }
+        throw new Error('播放器脚本没有加载，刷新页面后重试');
+    }
+    let player = null;
+    try {
+        player = window.dashjs.MediaPlayer().create();
+        if (player.updateSettings) {
+            try {
+                player.updateSettings({ debug: { logLevel: 2 } });
+            } catch {
+                // 新版 dash.js 没有这些字段时跳过，不影响播放
+            }
+        }
+        player.on(window.dashjs.MediaPlayer.events.ERROR, () => {
+            if (resultVideoPlayer !== player) return;
+            setResultMediaStatus('B 站流中断了，可刷新页面后重试');
+        });
+        player.initialize(video, payload.manifest_url, false);
+    } catch {
+        throw new Error('B 站播放器初始化失败，刷新页面后重试');
+    }
+    resultVideoPlayer = player;
+    // 挂上了才算这次会话可用：初始化失败时要留机会让下一次点击重新解析
+    resultBiliSession = payload;
+    setResultMediaStatus('B 站预览（点时间轴跳转）');
+}
+
+// 正在播到哪一行就高亮哪一行：读字幕稿时不用自己找位置。
+function highlightTranscriptAt(seconds) {
+    if (!transcriptRows.length) return;
+    let low = 0;
+    let high = transcriptRows.length - 1;
+    let found = null;
+    while (low <= high) {
+        const mid = (low + high) >> 1;
+        if (transcriptRows[mid].start <= seconds) {
+            found = transcriptRows[mid];
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+    if (found === activeTranscriptRow) return;
+    if (activeTranscriptRow) activeTranscriptRow.el.classList.remove('is-active');
+    activeTranscriptRow = found;
+    if (activeTranscriptRow) activeTranscriptRow.el.classList.add('is-active');
+}
+
+// 笔记正文里的 [MM:SS] / [起-终] 也做成可点击：它们才是"看到某个观点想回去听"的入口。
+// 只改文本节点、跳过 <a>/<code>/<pre>，所以不会碰到链接、代码块和已生成的按钮。
+function decorateNoteTimestamps(root) {
+    if (!root || !canJumpToTime()) return;
+    const pattern = new RegExp(NOTE_CLOCK_SOURCE, 'g');
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+        const parent = node.parentElement;
+        if (!parent || parent.closest('pre, code, a, button')) continue;
+        const text = node.nodeValue || '';
+        if (!new RegExp(NOTE_CLOCK_SOURCE).test(text)) continue;
+        const fragment = document.createDocumentFragment();
+        let cursor = 0;
+        for (const match of text.matchAll(pattern)) {
+            const start = parseClock(match[1]);
+            if (start === null) continue;
+            fragment.append(document.createTextNode(text.slice(cursor, match.index)));
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'note-timestamp';
+            button.dataset.start = String(start);
+            button.title = `跳到 ${match[0].slice(1, -1)}`;
+            button.textContent = match[0];
+            fragment.append(button);
+            cursor = match.index + match[0].length;
+        }
+        if (!cursor) continue;
+        fragment.append(document.createTextNode(text.slice(cursor)));
+        parent.replaceChild(fragment, node);
+    }
+}
+
+function onMarkdownContentClick(event) {
+    const target = event.target.closest('[data-start]');
+    if (!target) return;
+    event.preventDefault();
+    const seconds = Number(target.dataset.start);
+    if (Number.isFinite(seconds)) jumpToTime(seconds);
+}
+
+function bindResultVideoEvents() {
+    const video = byId('resultVideo');
+    if (!video) return;
+    video.addEventListener('timeupdate', () => {
+        if (!Number.isFinite(video.currentTime)) return;
+        highlightTranscriptAt(video.currentTime);
+    });
 }
 
 // 1.4.1 之前笔记里写的是 ./images/，磁盘上一直是 frames/；两种都要认，
