@@ -164,6 +164,21 @@ def test_every_bound_element_id_exists_in_the_page() -> None:
     assert not missing, f"script.js 绑定了页面里不存在的元素：{missing}"
 
 
+def test_result_panel_can_seek_by_clicking_timestamps() -> None:
+    """点时间轴跳转的三段链路：结果区播放器、字幕行按钮、笔记正文装饰。
+
+    任何一段被重构掉，用户看到的就是"时间戳又能选中但不能点"——外壳看着没坏，
+    功能静默消失，所以用源码结构把三条都钉住。
+    """
+    assert "resultMediaPanel" in SCRIPT and "resultVideo" in SCRIPT
+    assert "/task/${encodeURIComponent(currentTaskId)}/media" in SCRIPT
+    assert "function canJumpToTime(" in SCRIPT
+    assert "decorateNoteTimestamps(content)" in SCRIPT
+    transcript = SCRIPT.split("function renderTranscript(", 1)[1].split("\n}\n", 1)[0]
+    assert "canJumpToTime()" in transcript, "字幕行要按有没有可播媒体决定是否渲染成按钮"
+    assert "dataset.start" in transcript
+
+
 def test_settings_are_one_centered_dialog_with_tabs() -> None:
     """设置是独立的中置弹窗，不是常驻侧栏：正文不该再为配置让出固定宽度。
 

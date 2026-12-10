@@ -4161,9 +4161,13 @@ function seekResultVideo(seconds) {
 
 // 元数据没到就写 currentTime 会被浏览器忽略：等 loadedmetadata / canplay 再来一次，
 // 再加一个兜底超时，避免那次事件因为缓存或格式问题一直不来。
+// MSE（B 站 DASH）还有第二种失败：duration 已经有了，但 SourceBuffer 没初始化完，
+// 这次的赋值会被静默丢掉——所以事后核对一遍，没跳过去就重试。
 function seekMediaElement(video, seconds) {
     const target = Math.max(0, seconds);
+    let attempts = 0;
     const apply = () => {
+        attempts += 1;
         try {
             video.currentTime = target;
         } catch {
@@ -4171,6 +4175,12 @@ function seekMediaElement(video, seconds) {
         }
         const playing = video.play();
         if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+        window.setTimeout(() => {
+            if (attempts >= 3 || video.seeking) return;
+            if (!Number.isFinite(video.duration)) return;
+            if (Math.abs(video.currentTime - target) <= 2) return;
+            apply();
+        }, 700);
     };
     if (Number.isFinite(video.duration) && video.duration > 0) {
         apply();
