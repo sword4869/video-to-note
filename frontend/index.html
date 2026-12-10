@@ -22,187 +22,6 @@
 </head>
 <body>
 <div class="app-shell">
-    <aside class="sidebar" aria-label="处理配置">
-        <div class="brand">
-            <img class="brand-mark" src="/icon.png" alt="" aria-hidden="true" width="40" height="40">
-            <div>
-                <h1>VideoToNo <span id="appVersion" class="app-version">v1.4.8</span></h1>
-                <p>个人本地视频笔记工具</p>
-            </div>
-        </div>
-
-        <button id="mcpStatusChip" class="mcp-chip" type="button" hidden title="查看接入地址">
-            <span class="mcp-chip-dot" aria-hidden="true"></span>
-            <span>本机服务在跑 · 可让 AI 客户端直接用</span>
-        </button>
-
-        <section class="config-section" aria-labelledby="modelTitle">
-            <h2 id="modelTitle">总结模型</h2>
-            <div class="field">
-                <span>模型档案</span>
-                <span class="profile-row">
-                    <select id="llmProfile"></select>
-                    <button id="renameProfileBtn" class="button ghost compact-button" type="button" hidden>重命名</button>
-                </span>
-                <small>每个档案各自记住模型与地址；自定义接口可保存多个。</small>
-            </div>
-            <label class="field">
-                <span>模型</span>
-                <select id="llmModel"></select>
-            </label>
-            <label id="customModelNameField" class="field" hidden>
-                <span>手动模型 ID</span>
-                <input type="text" id="customModelName" placeholder="provider-model-id">
-            </label>
-            <label class="field" id="summaryStyleField">
-                <span>笔记风格</span>
-                <select id="summaryStyle">
-                    <option value="detailed" selected>详细笔记 + 点评分析</option>
-                    <option value="faithful">详细复原（仅视频内容）</option>
-                    <option value="concise">精简摘要</option>
-                </select>
-            </label>
-            <label class="field" id="reasoningEffortField">
-                <span>推理强度</span>
-                <select id="reasoningEffort">
-                    <option value="auto" selected>自动（推荐）</option>
-                    <option value="off">极速（关闭思考）</option>
-                    <option value="high">质量（开启思考）</option>
-                </select>
-                <small>极速出稿快但小节偏碎；质量更慢（25 分钟约 3~4 分钟）但脉络更像笔记。</small>
-            </label>
-            <label class="field">
-                <span>API Key</span>
-                <input type="password" id="apiKey" autocomplete="off" placeholder="粘贴后即可使用；留空则复用本机已保存的 Key">
-                <span id="keyState" class="key-chip" role="status" aria-live="polite"></span>
-                <small>「保存到本机」只写入本机 workspace 的加密档案（绝不进浏览器存储），且只在目标接口地址一致时才会被复用。</small>
-            </label>
-            <div class="llm-test-row">
-                <button id="llmTestBtn" class="button secondary" type="button">测试连接</button>
-                <button id="diagBtn" class="button ghost compact-button" type="button">本机自检</button>
-                <button id="saveKeyBtn" class="button ghost compact-button" type="button" disabled>保存到本机</button>
-                <button id="clearKeyBtn" class="button ghost compact-button" type="button" hidden>清除已存 Key</button>
-            </div>
-            <span id="llmTestStatus" class="llm-test-status" role="status" aria-live="polite"></span>
-            <div id="diagReport" class="diag-report" hidden></div>
-
-            <div id="customApiConfig" class="custom-config" hidden>
-                <label id="customBaseUrlField" class="field" hidden>
-                    <span>API Base URL</span>
-                    <input type="url" id="customBaseUrl" placeholder="https://api.example.com/v1">
-                </label>
-                <div class="profile-row">
-                    <input type="text" id="customProfileLabel" placeholder="档案名称，如 公司代理" autocomplete="off">
-                    <button id="customProfileAddBtn" class="button ghost compact-button" type="button">另存为新档案</button>
-                </div>
-                <div class="profile-actions">
-                    <button id="customProfileDeleteBtn" class="button ghost compact-button" type="button">删除当前档案</button>
-                </div>
-            </div>
-        </section>
-
-        <section class="config-section" id="recognitionSection" aria-labelledby="recognitionTitle">
-            <h2 id="recognitionTitle">识别设置</h2>
-            <div class="pipeline-note">
-                <span class="pipeline-index" id="pipelineSubtitleIndex">1</span>
-                <div id="pipelineSubtitleStep"><strong>原生字幕（可关闭）</strong><small>B 站 AI 字幕 / YouTube 字幕；关掉就直接走 OCR 或语音转写</small></div>
-                <span class="pipeline-arrow" aria-hidden="true">→</span>
-                <span class="pipeline-index fallback">2</span>
-                <div><strong>画面硬字幕（可选）</strong><small>勾选后读画面下方字幕；读不到会自动跳过</small></div>
-                <span class="pipeline-index fallback">3</span>
-                <div><strong>音频转写兜底</strong><small>无字幕或硬字幕不足时使用本地语音识别</small></div>
-            </div>
-            <label class="field">
-                <span>Whisper 模型</span>
-                <select id="whisperModel">
-                    <option value="tiny">tiny（最快）</option>
-                    <option value="base" selected>base（默认，下载较小）</option>
-                    <option value="small">small（中文更准确）</option>
-                    <option value="medium">medium（不推荐 · 中文不如下面两档）</option>
-                    <option value="large-v3">large-v3（不推荐 · 只有多语言视频才需要）</option>
-                    <option value="turbo">turbo（不推荐 · 中文有退化，只适合多语言提速）</option>
-                    <option value="belle-turbo-zh">belle-turbo-zh（中文推荐 · 精度最好）</option>
-                    <option value="paraformer-zh">paraformer-zh（中文推荐 · 最快最准，只支持中文）</option>
-                </select>
-            </label>
-            <div class="manual-model-row">
-                <button id="manualModelBtn" class="button ghost compact-button" type="button">手动导入模型</button>
-                <small>大模型下载慢或反复失败？点击【手动导入模型】按下载页保存文件并放入指定位置</small>
-            </div>
-            <label class="check-field">
-                <input type="checkbox" id="useGpu">
-                <span>启用 NVIDIA GPU 加速（语音转写 / 画面 OCR）</span>
-            </label>
-            <label class="check-field" id="preferSubtitlesField">
-                <input type="checkbox" id="preferSubtitles" checked>
-                <span>使用平台原生字幕（B 站 AI 字幕 / YouTube 字幕等）</span>
-            </label>
-            <label class="check-field" id="ocrHardsubField">
-                <input type="checkbox" id="ocrHardsub">
-                <span>识别画面硬字幕（离线 OCR，较慢；识别不到会回退语音转写）</span>
-            </label>
-            <label class="check-field" id="includeScreenshotsField">
-                <input type="checkbox" id="includeScreenshots">
-                <span>附带定时截图（会额外下载低清视频）</span>
-            </label>
-            <label class="field" id="screenshotIntervalField">
-                <span>截图间隔（秒）</span>
-                <input type="number" id="screenshotInterval" value="30" min="5" max="300" step="5">
-            </label>
-        </section>
-
-        <details id="credentialsSection" class="config-section collapsible-section">
-            <summary>B 站访问凭据（可选）</summary>
-            <p class="section-note">仅在公开访问受限时填写。扫码导入的凭据会自动加密存进本机，下次打开直接能用；手填的那份只在这次页面里有效。</p>
-            <div class="bili-login-row">
-                <button id="biliLoginBtn" class="button secondary" type="button">扫码登录导入</button>
-                <button id="biliRescanBtn" class="button ghost" type="button" title="作废当前二维码，重新获取一个新的">重新扫码（换账号）</button>
-                <button id="biliLoginCancelBtn" class="button ghost" type="button" hidden>取消</button>
-                <button id="biliClearSavedBtn" class="button ghost" type="button" hidden>清除本机凭据</button>
-                <span id="biliLoginStatus" class="bili-login-status"></span>
-            </div>
-            <div id="biliQrBox" class="bili-qr-box" hidden>
-                <img id="biliQrImg" alt="B 站登录二维码" width="180" height="180">
-                <small>用 B 站手机 App 扫码；二维码约 3 分钟有效，过期后点「扫码登录导入」重新获取</small>
-            </div>
-            <p class="section-note" id="biliSavedState" hidden></p>
-            <label class="field">
-                <span>SESSDATA</span>
-                <input type="password" id="sessdata" autocomplete="off">
-            </label>
-            <label class="field">
-                <span>bili_jct</span>
-                <input type="password" id="biliJct" autocomplete="off">
-            </label>
-            <label class="field">
-                <span>buvid3</span>
-                <input type="password" id="buvid3" autocomplete="off">
-            </label>
-        </details>
-
-        <details id="mcpSection" class="config-section mcp-section collapsible-section">
-            <summary>让 agent 接入（MCP）</summary>
-            <p class="section-note">本程序内置 MCP 服务器：在 WorkBuddy、Cherry Studio、Codex 这类客户端里填下面的地址，就能让你的 agent 直接把视频转成字幕稿或笔记。任务仍在这台机器上跑，请先让本程序开着。</p>
-            <div class="mcp-row">
-                <code id="mcpSseUrl">http://127.0.0.1:8000/mcp/sse</code>
-                <button id="copyMcpUrlBtn" class="button ghost compact-button" type="button">复制地址</button>
-            </div>
-            <div class="mcp-row">
-                <button id="copyMcpConfigBtn" class="button ghost compact-button" type="button">复制 JSON 配置</button>
-                <small>WorkBuddy：粘进 <code>%USERPROFILE%\.workbuddy-ai\mcp.json</code>，保存后到「连接器 → 自定义连接器」点一次「信任」。Cherry Studio：设置 → MCP 服务器 → 添加 → 从 JSON 导入。</small>
-            </div>
-            <p class="mcp-note">可以跟 agent 说「先把这个视频转成带时间轴的文字稿」——它走 <code>transcribe_video</code> + <code>get_transcript</code>，<strong>本机不需要配 API Key</strong>，整理成什么样由客户端的模型决定；要一份现成成品笔记才用 <code>summarize_video</code>（需要 Key）。</p>
-            <p class="mcp-note">只支持 stdio 的客户端可以跑 <code>python -m backend.mcp_server</code>，它会自动找 8000–8019 上已经开着的本服务。</p>
-            <p class="mcp-note">服务只监听 <code>127.0.0.1</code>，局域网连不进来；Key 和 B 站凭据只留在本机（Windows 用系统 DPAPI 加密）。</p>
-            <p id="mcpUnavailable" class="mcp-note" hidden>这台机器没装 <code>mcp</code> 依赖，上面的地址暂时连不通（网页端和任务本身不受影响）。装齐 <code>backend/requirements.txt</code> 里的依赖后重启即可。</p>
-        </details>
-
-        <div class="sidebar-actions">
-            <button id="resetConfigBtn" class="button ghost" type="button">恢复默认</button>
-            <p>模型选择、识别参数和主题改动即自动记住（仅本机浏览器）；API Key 不写入浏览器，只保留在当前页面内存中。</p>
-        </div>
-    </aside>
-
     <main class="workspace">
         <header class="workspace-header">
             <div>
@@ -226,6 +45,10 @@
                         <span>暗色</span>
                     </button>
                 </div>
+                <button id="settingsBtn" class="settings-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settingsModal" title="打开设置：模型、识别、B 站凭据、MCP 接入">
+                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 5h12M2 11h12"/><circle cx="6" cy="5" r="1.7"/><circle cx="10.5" cy="11" r="1.7"/></svg>
+                    <span>设置</span>
+                </button>
             </div>
         </header>
 
@@ -339,7 +162,7 @@
             <div id="mcpHint" class="hint-bar info" hidden>
                 <div class="hint-text">
                     <strong>想让 AI 客户端直接帮你转视频？</strong>
-                    <span>左侧「让 agent 接入（MCP）」里就是本机地址，点一下即可复制，WorkBuddy / Cherry Studio / Codex 粘贴就能用。</span>
+                    <span>点右上角「设置」→「让 agent 接入（MCP）」里就是本机地址，点一下即可复制，WorkBuddy / Cherry Studio / Codex 粘贴就能用。</span>
                 </div>
                 <div class="hint-actions">
                     <button id="mcpHintGoBtn" class="button ghost" type="button">看地址</button>
@@ -453,6 +276,194 @@
     </main>
 </div>
 
+<!-- 设置弹窗：中置面板，左列分类导航 + 右列内容。入口只有页头「设置」按钮；
+     分类下都是原侧栏里的控件，id 与绑定关系不变 -->
+<div id="settingsModal" class="modal-backdrop settings-modal" hidden>
+    <div class="settings-card" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+        <header class="settings-head">
+            <div class="settings-heading">
+                <img class="settings-logo" src="/icon.png" alt="" aria-hidden="true" width="36" height="36">
+                <div>
+                    <h2 id="settingsTitle">设置</h2>
+                    <p class="settings-sub">VideoToNo <span id="appVersion" class="app-version">v1.4.8</span> · 个人本地视频笔记工具</p>
+                </div>
+            </div>
+            <button id="settingsCloseBtn" class="settings-close" type="button" aria-label="关闭设置" title="关闭设置（Esc）">×</button>
+        </header>
+        <div class="settings-body">
+            <nav id="settingsNav" class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
+                <button id="settingsTabModel" class="settings-nav-item" type="button" role="tab" data-settings-tab="model" aria-selected="true" aria-controls="settingsPanelModel" tabindex="0">总结模型</button>
+                <button id="settingsTabRecognition" class="settings-nav-item" type="button" role="tab" data-settings-tab="recognition" aria-selected="false" aria-controls="settingsPanelRecognition" tabindex="-1">识别设置</button>
+                <button id="settingsTabBili" class="settings-nav-item" type="button" role="tab" data-settings-tab="bili" aria-selected="false" aria-controls="settingsPanelBili" tabindex="-1">B 站账号</button>
+                <button id="settingsTabMcp" class="settings-nav-item" type="button" role="tab" data-settings-tab="mcp" aria-selected="false" aria-controls="settingsPanelMcp" tabindex="-1">MCP 接入</button>
+            </nav>
+            <div id="settingsPanels" class="settings-panels">
+                <section id="settingsPanelModel" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabModel" data-settings-panel="model">
+                    <div class="field">
+                        <span>模型档案</span>
+                        <span class="profile-row">
+                            <select id="llmProfile"></select>
+                            <button id="renameProfileBtn" class="button ghost compact-button" type="button" hidden>重命名</button>
+                        </span>
+                        <small>每个档案各自记住模型与地址；自定义接口可保存多个。</small>
+                    </div>
+                    <label class="field">
+                        <span>模型</span>
+                        <select id="llmModel"></select>
+                    </label>
+                    <label id="customModelNameField" class="field" hidden>
+                        <span>手动模型 ID</span>
+                        <input type="text" id="customModelName" placeholder="provider-model-id">
+                    </label>
+                    <label class="field" id="summaryStyleField">
+                        <span>笔记风格</span>
+                        <select id="summaryStyle">
+                            <option value="detailed" selected>详细笔记 + 点评分析</option>
+                            <option value="faithful">详细复原（仅视频内容）</option>
+                            <option value="concise">精简摘要</option>
+                        </select>
+                    </label>
+                    <label class="field" id="reasoningEffortField">
+                        <span>推理强度</span>
+                        <select id="reasoningEffort">
+                            <option value="auto" selected>自动（推荐）</option>
+                            <option value="off">极速（关闭思考）</option>
+                            <option value="high">质量（开启思考）</option>
+                        </select>
+                        <small>极速出稿快但小节偏碎；质量更慢（25 分钟约 3~4 分钟）但脉络更像笔记。</small>
+                    </label>
+                    <label class="field">
+                        <span>API Key</span>
+                        <input type="password" id="apiKey" autocomplete="off" placeholder="粘贴后即可使用；留空则复用本机已保存的 Key">
+                        <span id="keyState" class="key-chip" role="status" aria-live="polite"></span>
+                        <small>「保存到本机」只写入本机 workspace 的加密档案（绝不进浏览器存储），且只在目标接口地址一致时才会被复用。</small>
+                    </label>
+                    <div class="llm-test-row">
+                        <button id="llmTestBtn" class="button secondary" type="button">测试连接</button>
+                        <button id="diagBtn" class="button ghost compact-button" type="button">本机自检</button>
+                        <button id="saveKeyBtn" class="button ghost compact-button" type="button" disabled>保存到本机</button>
+                        <button id="clearKeyBtn" class="button ghost compact-button" type="button" hidden>清除已存 Key</button>
+                    </div>
+                    <span id="llmTestStatus" class="llm-test-status" role="status" aria-live="polite"></span>
+                    <div id="diagReport" class="diag-report" hidden></div>
+
+                    <div id="customApiConfig" class="custom-config" hidden>
+                        <label id="customBaseUrlField" class="field" hidden>
+                            <span>API Base URL</span>
+                            <input type="url" id="customBaseUrl" placeholder="https://api.example.com/v1">
+                        </label>
+                        <div class="profile-row">
+                            <input type="text" id="customProfileLabel" placeholder="档案名称，如 公司代理" autocomplete="off">
+                            <button id="customProfileAddBtn" class="button ghost compact-button" type="button">另存为新档案</button>
+                        </div>
+                        <div class="profile-actions">
+                            <button id="customProfileDeleteBtn" class="button ghost compact-button" type="button">删除当前档案</button>
+                        </div>
+                    </div>
+                </section>
+                <section id="settingsPanelRecognition" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabRecognition" data-settings-panel="recognition" hidden>
+                    <div class="pipeline-note">
+                        <span class="pipeline-index" id="pipelineSubtitleIndex">1</span>
+                        <div id="pipelineSubtitleStep"><strong>原生字幕（可关闭）</strong><small>B 站 AI 字幕 / YouTube 字幕；关掉就直接走 OCR 或语音转写</small></div>
+                        <span class="pipeline-arrow" aria-hidden="true">→</span>
+                        <span class="pipeline-index fallback">2</span>
+                        <div><strong>画面硬字幕（可选）</strong><small>勾选后读画面下方字幕；读不到会自动跳过</small></div>
+                        <span class="pipeline-index fallback">3</span>
+                        <div><strong>音频转写兜底</strong><small>无字幕或硬字幕不足时使用本地语音识别</small></div>
+                    </div>
+                    <label class="field">
+                        <span>Whisper 模型</span>
+                        <select id="whisperModel">
+                            <option value="tiny">tiny（最快）</option>
+                            <option value="base" selected>base（默认，下载较小）</option>
+                            <option value="small">small（中文更准确）</option>
+                            <option value="medium">medium（不推荐 · 中文不如下面两档）</option>
+                            <option value="large-v3">large-v3（不推荐 · 只有多语言视频才需要）</option>
+                            <option value="turbo">turbo（不推荐 · 中文有退化，只适合多语言提速）</option>
+                            <option value="belle-turbo-zh">belle-turbo-zh（中文推荐 · 精度最好）</option>
+                            <option value="paraformer-zh">paraformer-zh（中文推荐 · 最快最准，只支持中文）</option>
+                        </select>
+                    </label>
+                    <div class="manual-model-row">
+                        <button id="manualModelBtn" class="button ghost compact-button" type="button">手动导入模型</button>
+                        <small>大模型下载慢或反复失败？点击【手动导入模型】按下载页保存文件并放入指定位置</small>
+                    </div>
+                    <label class="check-field">
+                        <input type="checkbox" id="useGpu">
+                        <span>启用 NVIDIA GPU 加速（语音转写 / 画面 OCR）</span>
+                    </label>
+                    <label class="check-field" id="preferSubtitlesField">
+                        <input type="checkbox" id="preferSubtitles" checked>
+                        <span>使用平台原生字幕（B 站 AI 字幕 / YouTube 字幕等）</span>
+                    </label>
+                    <label class="check-field" id="ocrHardsubField">
+                        <input type="checkbox" id="ocrHardsub">
+                        <span>识别画面硬字幕（离线 OCR，较慢；识别不到会回退语音转写）</span>
+                    </label>
+                    <label class="check-field" id="includeScreenshotsField">
+                        <input type="checkbox" id="includeScreenshots">
+                        <span>附带定时截图（会额外下载低清视频）</span>
+                    </label>
+                    <label class="field" id="screenshotIntervalField">
+                        <span>截图间隔（秒）</span>
+                        <input type="number" id="screenshotInterval" value="30" min="5" max="300" step="5">
+                    </label>
+                </section>
+                <section id="settingsPanelBili" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabBili" data-settings-panel="bili" hidden>
+                    <p class="section-note">仅在公开访问受限时填写。扫码导入的凭据会自动加密存进本机，下次打开直接能用；手填的那份只在这次页面里有效。</p>
+                    <div class="bili-login-row">
+                        <button id="biliLoginBtn" class="button secondary" type="button">扫码登录导入</button>
+                        <button id="biliRescanBtn" class="button ghost" type="button" title="作废当前二维码，重新获取一个新的">重新扫码（换账号）</button>
+                        <button id="biliLoginCancelBtn" class="button ghost" type="button" hidden>取消</button>
+                        <button id="biliClearSavedBtn" class="button ghost" type="button" hidden>清除本机凭据</button>
+                        <span id="biliLoginStatus" class="bili-login-status"></span>
+                    </div>
+                    <div id="biliQrBox" class="bili-qr-box" hidden>
+                        <img id="biliQrImg" alt="B 站登录二维码" width="180" height="180">
+                        <small>用 B 站手机 App 扫码；二维码约 3 分钟有效，过期后点「扫码登录导入」重新获取</small>
+                    </div>
+                    <p class="section-note" id="biliSavedState" hidden></p>
+                    <label class="field">
+                        <span>SESSDATA</span>
+                        <input type="password" id="sessdata" autocomplete="off">
+                    </label>
+                    <label class="field">
+                        <span>bili_jct</span>
+                        <input type="password" id="biliJct" autocomplete="off">
+                    </label>
+                    <label class="field">
+                        <span>buvid3</span>
+                        <input type="password" id="buvid3" autocomplete="off">
+                    </label>
+                </section>
+                <section id="settingsPanelMcp" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabMcp" data-settings-panel="mcp" hidden>
+                    <button id="mcpStatusChip" class="mcp-chip" type="button" hidden title="查看接入地址">
+                        <span class="mcp-chip-dot" aria-hidden="true"></span>
+                        <span>本机服务在跑 · 可让 AI 客户端直接用</span>
+                    </button>
+                    <p class="section-note">本程序内置 MCP 服务器：在 WorkBuddy、Cherry Studio、Codex 这类客户端里填下面的地址，就能让你的 agent 直接把视频转成字幕稿或笔记。任务仍在这台机器上跑，请先让本程序开着。</p>
+                    <div class="mcp-row">
+                        <code id="mcpSseUrl">http://127.0.0.1:8000/mcp/sse</code>
+                        <button id="copyMcpUrlBtn" class="button ghost compact-button" type="button">复制地址</button>
+                    </div>
+                    <div class="mcp-row">
+                        <button id="copyMcpConfigBtn" class="button ghost compact-button" type="button">复制 JSON 配置</button>
+                        <small>WorkBuddy：粘进 <code>%USERPROFILE%\.workbuddy-ai\mcp.json</code>，保存后到「连接器 → 自定义连接器」点一次「信任」。Cherry Studio：设置 → MCP 服务器 → 添加 → 从 JSON 导入。</small>
+                    </div>
+                    <p class="mcp-note">可以跟 agent 说「先把这个视频转成带时间轴的文字稿」——它走 <code>transcribe_video</code> + <code>get_transcript</code>，<strong>本机不需要配 API Key</strong>，整理成什么样由客户端的模型决定；要一份现成成品笔记才用 <code>summarize_video</code>（需要 Key）。</p>
+                    <p class="mcp-note">只支持 stdio 的客户端可以跑 <code>python -m backend.mcp_server</code>，它会自动找 8000–8019 上已经开着的本服务。</p>
+                    <p class="mcp-note">服务只监听 <code>127.0.0.1</code>，局域网连不进来；Key 和 B 站凭据只留在本机（Windows 用系统 DPAPI 加密）。</p>
+                    <p id="mcpUnavailable" class="mcp-note" hidden>这台机器没装 <code>mcp</code> 依赖，上面的地址暂时连不通（网页端和任务本身不受影响）。装齐 <code>backend/requirements.txt</code> 里的依赖后重启即可。</p>
+                </section>
+            </div>
+        </div>
+        <footer class="settings-foot">
+            <p>模型选择、识别参数和主题改动即自动记住（仅本机浏览器）；API Key 不写入浏览器，只保留在当前页面内存中。</p>
+            <button id="resetConfigBtn" class="button ghost compact-button" type="button">恢复默认</button>
+        </footer>
+    </div>
+</div>
+
 <div id="updateModal" class="modal-backdrop" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
         <h3 id="updateTitle">发现新版本</h3>
@@ -504,6 +515,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261210-1"></script>
+<script src="script.js?v=20261210-3"></script>
 </body>
 </html>

@@ -229,10 +229,7 @@ function applyMcpAccess(mcpSse) {
 }
 
 function revealMcpAccess() {
-    const card = byId('mcpSection');
-    if (!card) return;
-    card.open = true;
-    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    openSettingsModal('mcp');
     const copyButton = byId('copyMcpUrlBtn');
     if (copyButton) copyButton.focus();
     dismissMcpHint();
@@ -364,12 +361,8 @@ function bindEvents() {
     bindListener('biliPagesInvertBtn', 'click', () => setBiliPagesSelection('invert'));
     bindListener('biliPreviewCloseBtn', 'click', hideBiliPreview);
     bindListener('biliPreviewLoginBtn', 'click', () => {
-        // 先展开左侧凭据区，好让二维码出现在视野里；再启动扫码
-        const section = byId('credentialsSection');
-        if (section) {
-            section.open = true;
-            section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
+        // 先打开设置里的 B 站账号分类（二维码就在顶部），再启动扫码
+        openSettingsModal('bili');
         startBiliLogin();
     });
     bindListener('biliPreviewPage', 'change', () => {
@@ -386,6 +379,7 @@ function bindEvents() {
         resetSubmitLabel();
     });
     initThemeControl();
+    initSettingsModal();
     window.addEventListener('beforeunload', () => {
         stopPolling();
         stopElapsedTimer();
@@ -1002,6 +996,112 @@ function applyPreferencesToForm() {
     refreshKeyStatus();
 }
 
+// ---- 设置弹窗 ----
+// 配置不再占正文侧栏：入口只有页头「设置」按钮，弹窗中置、按四类分标签。
+// Esc / 点遮罩 / 右上角 × 都能关；打开期间正文 inert，Tab 只在弹窗里走。
+const SETTINGS_TABS = ['model', 'recognition', 'bili', 'mcp'];
+
+function activeSettingsTab() {
+    const active = document.querySelector('#settingsNav [data-settings-tab][aria-selected="true"]');
+    return active ? active.dataset.settingsTab : SETTINGS_TABS[0];
+}
+
+function selectSettingsTab(tab) {
+    const target = SETTINGS_TABS.includes(tab) ? tab : SETTINGS_TABS[0];
+    document.querySelectorAll('#settingsNav [data-settings-tab]').forEach((button) => {
+        const active = button.dataset.settingsTab === target;
+        button.setAttribute('aria-selected', String(active));
+        button.tabIndex = active ? 0 : -1;
+    });
+    document.querySelectorAll('#settingsPanels [data-settings-panel]').forEach((panel) => {
+        panel.hidden = panel.dataset.settingsPanel !== target;
+    });
+    const panels = byId('settingsPanels');
+    if (panels) panels.scrollTop = 0;
+}
+
+function settingsModalOpen() {
+    const modal = byId('settingsModal');
+    return Boolean(modal && !modal.hidden);
+}
+
+function openSettingsModal(tab = 'model') {
+    const modal = byId('settingsModal');
+    if (!modal) return;
+    const alreadyOpen = !modal.hidden;
+    // 已经开着就只切分类：从首页提示条跳「B 站 / MCP」时不该把焦点抢走
+    selectSettingsTab(tab);
+    if (alreadyOpen) return;
+    modal.hidden = false;
+    document.body.classList.add('settings-open');
+    setPageInert(true);
+    byId('settingsBtn').setAttribute('aria-expanded', 'true');
+    const closeButton = byId('settingsCloseBtn');
+    if (closeButton) closeButton.focus({ preventScroll: true });
+}
+
+// 弹窗开着时正文 inert：Tab 不会跑到遮罩下面那些看不见的控件上（旧浏览器不认识就退化成原样）
+function setPageInert(inert) {
+    const workspace = document.querySelector('.workspace');
+    if (!workspace) return;
+    if (inert) workspace.setAttribute('inert', '');
+    else workspace.removeAttribute('inert');
+}
+
+function closeSettingsModal() {
+    const modal = byId('settingsModal');
+    if (!modal || modal.hidden) return;
+    // 先把正文的 inert 摘掉，焦点才回得去页头按钮
+    setPageInert(false);
+    byId('settingsBtn').focus({ preventScroll: true });
+    modal.hidden = true;
+    document.body.classList.remove('settings-open');
+    byId('settingsBtn').setAttribute('aria-expanded', 'false');
+}
+
+function toggleSettingsModal() {
+    if (settingsModalOpen()) closeSettingsModal();
+    else openSettingsModal('model');
+}
+
+function initSettingsModal() {
+    bindListener('settingsBtn', 'click', toggleSettingsModal);
+    bindListener('settingsCloseBtn', 'click', closeSettingsModal);
+    const modal = byId('settingsModal');
+    if (modal) {
+        // 只有点到遮罩本身才关；点卡片内部不该被当成"关掉"
+        modal.addEventListener('click', (event) => {
+            if (event.target === modal) closeSettingsModal();
+        });
+    }
+    const nav = byId('settingsNav');
+    if (nav) {
+        nav.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-settings-tab]');
+            if (button) selectSettingsTab(button.dataset.settingsTab);
+        });
+        // 竖排标签的方向键：↑↓ 走一圈，←→ 同样认，省得键盘用户还要按 Tab 逐个过
+        nav.addEventListener('keydown', (event) => {
+            const button = event.target.closest('[data-settings-tab]');
+            if (!button) return;
+            const step = ['ArrowDown', 'ArrowRight'].includes(event.key) ? 1
+                : (['ArrowUp', 'ArrowLeft'].includes(event.key) ? -1 : 0);
+            if (!step) return;
+            event.preventDefault();
+            const index = SETTINGS_TABS.indexOf(button.dataset.settingsTab);
+            const next = SETTINGS_TABS[(index + step + SETTINGS_TABS.length) % SETTINGS_TABS.length];
+            selectSettingsTab(next);
+            const nextButton = nav.querySelector(`[data-settings-tab="${next}"]`);
+            if (nextButton) nextButton.focus();
+        });
+    }
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !settingsModalOpen()) return;
+        // 叠在上面的弹窗（更新提示 / 模型下载）还没关时，Esc 先留给它
+        if (!document.querySelector('.modal-backdrop:not([hidden]) .modal-card')) closeSettingsModal();
+    });
+}
+
 function initThemeControl() {
     byId('themeControl').addEventListener('click', (event) => {
         const button = event.target.closest('[data-theme-option]');
@@ -1453,8 +1553,11 @@ function toggleSourceType() {
     byId('fileField').hidden = !hasFile;
     byId('localFile').accept = isSubtitle ? SUBTITLE_ACCEPT : MEDIA_ACCEPT;
     byId('filePickerLabel').textContent = isSubtitle ? '选择字幕文件' : '选择媒体文件';
-    // 字幕导入既没有媒体可抽帧，也没有 Whisper 可用：整块识别设置留着只会让人以为还要选模型
-    byId('recognitionSection').hidden = isSubtitle;
+    // 字幕导入既没有媒体可抽帧，也没有 Whisper 可用：整类「识别设置」先藏起来。
+    // 正停在这一类时退回「总结模型」，免得设置弹窗里点开是一片空白。
+    const recognitionTab = byId('settingsTabRecognition');
+    if (recognitionTab) recognitionTab.hidden = isSubtitle;
+    if (isSubtitle && activeSettingsTab() === 'recognition') selectSettingsTab('model');
     updateFileInfo();
     updateBiliHint();
     if (hasFile) {
@@ -1582,9 +1685,7 @@ function updateBiliHint(forceShow = false) {
 
 function revealBiliCredentials() {
     updateBiliHint(true);
-    const section = byId('credentialsSection');
-    section.open = true;
-    section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    openSettingsModal('bili');
     byId('sessdata').focus();
 }
 
@@ -2071,6 +2172,8 @@ function showBiliQr() {
     const box = byId('biliQrBox');
     const img = byId('biliQrImg');
     if (!box || !img) return;
+    // 二维码画在设置的「B 站账号」分类里：从首页提示条直接发起扫码时，得先把弹窗打开
+    openSettingsModal('bili');
     img.src = `${API_BASE}/bili-login/qr?t=${Date.now()}`;
     box.hidden = false;
 }
@@ -2087,9 +2190,8 @@ function fillBiliCredentials(cookies, notice = 'B 站凭据已导入') {
     byId('sessdata').value = cookies.sessdata || '';
     byId('biliJct').value = cookies.bili_jct || '';
     byId('buvid3').value = cookies.buvid3 || '';
-    const section = byId('credentialsSection');
-    section.open = true;
-    section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    // 扫码可能从首页提示条发起：结果落在设置的「B 站账号」分类里，弹窗不打开就看不见回填结果
+    openSettingsModal('bili');
     showToast(notice, 'success');
     updateBiliHint();
     // 扫码/恢复成功即重试预览：预览是"没有登录态就不播"的口径，登录完成后要能自己接上

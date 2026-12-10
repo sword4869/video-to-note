@@ -12,6 +12,7 @@ from pathlib import Path
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
 SCRIPT = (FRONTEND / "script.js").read_text(encoding="utf-8")
 PAGE = (FRONTEND / "index.html").read_text(encoding="utf-8")
+STYLE = (FRONTEND / "style.css").read_text(encoding="utf-8")
 
 BOUND_ID = re.compile(r"bindListener\('([A-Za-z][A-Za-z0-9]*)'")
 DECLARED_ID = re.compile(r'id="([A-Za-z][A-Za-z0-9]*)"')
@@ -161,6 +162,39 @@ def test_retired_effort_option_is_mapped_not_silently_reset() -> None:
 def test_every_bound_element_id_exists_in_the_page() -> None:
     missing = sorted(set(BOUND_ID.findall(SCRIPT)) - set(DECLARED_ID.findall(PAGE)))
     assert not missing, f"script.js 绑定了页面里不存在的元素：{missing}"
+
+
+def test_settings_are_one_centered_dialog_with_tabs() -> None:
+    """设置是独立的中置弹窗，不是常驻侧栏：正文不该再为配置让出固定宽度。
+
+    弹窗里按类分标签（总结模型 / 识别设置 / B 站账号 / MCP 接入），
+    从首页提示条跳进来时还得落到对应那一类，否则「看地址」点完什么也看不见。
+    """
+    assert 'id="settingsBtn"' in PAGE
+    assert 'aria-controls="settingsModal"' in PAGE
+    assert 'id="settingsModal"' in PAGE
+    assert 'id="settingsCloseBtn"' in PAGE
+    assert 'role="dialog"' in PAGE and 'aria-modal="true"' in PAGE
+    for tab in ("model", "recognition", "bili", "mcp"):
+        assert f'data-settings-tab="{tab}"' in PAGE, f"缺少分类标签 {tab}"
+        assert f'data-settings-panel="{tab}"' in PAGE, f"缺少 {tab} 面板"
+    shell_rule = STYLE.split("\n.app-shell {", 1)[1].split("\n}", 1)[0]
+    assert "grid-template-columns: minmax(0, 1fr)" in shell_rule, "正文又不该为侧栏让宽度"
+    card_rule = STYLE.split("\n.settings-card {", 1)[1].split("\n}", 1)[0]
+    assert "width: min(" in card_rule, "设置卡片要限宽才能居中"
+    assert "height: min(" in card_rule
+    for name in ("openSettingsModal", "closeSettingsModal", "initSettingsModal", "selectSettingsTab"):
+        assert f"function {name}(" in SCRIPT
+    for name, tab in (
+        ("revealMcpAccess", "mcp"),
+        ("revealBiliCredentials", "bili"),
+        ("showBiliQr", "bili"),
+    ):
+        body = SCRIPT.split(f"function {name}(", 1)[1].split("\n}\n", 1)[0]
+        assert f"openSettingsModal('{tab}');" in body, f"{name} 没打开对应分类"
+    # 导入字幕时识别类没有意义：藏的是标签，不是面板内容，免得开出一个空分类
+    assert "recognitionTab.hidden = isSubtitle;" in SCRIPT
+    assert "activeSettingsTab() === 'recognition'" in SCRIPT
 
 
 def _builtin_providers() -> dict[str, dict[str, str]]:
