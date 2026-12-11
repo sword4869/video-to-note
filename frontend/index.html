@@ -24,11 +24,6 @@
 <div class="app-shell">
     <main class="workspace">
         <header class="workspace-header">
-            <div>
-                <p class="eyebrow">LOCAL WORKSPACE</p>
-                <h2>视频转笔记</h2>
-                <p>提交链接或本地视频，任务会先尝试字幕，缺失时再转写音频。</p>
-            </div>
             <div class="header-actions">
                 <span id="serviceState" class="service-state" title="本程序在自己电脑上开的一个地址，网页界面靠它跟程序说话。跟模型的 API Key 没有关系，这里不用填任何东西。">本机服务</span>
                 <div id="themeControl" class="theme-control" role="group" aria-label="界面主题">
@@ -136,7 +131,6 @@
                         </div>
                         <div id="biliPagesList" class="bili-pages-list" role="group" aria-label="勾选要转写的分 P"></div>
                     </div>
-                    <p id="outputModeHint" class="output-mode-hint" hidden></p>
                     <div id="biliHint" class="hint-bar" hidden>
                         <div class="hint-text">
                             <strong id="biliHintTitle">检测到 B 站链接</strong>
@@ -161,12 +155,6 @@
                         </div>
                     </div>
                 </div>
-                <aside class="source-side">
-                    <div class="source-meta">
-                        <span id="fileInfo">支持 B 站/抖音等视频链接与最大 2 GB 的本地视频</span>
-                        <span>处理在本机后端完成</span>
-                    </div>
-                </aside>
             </div>
         </section>
 

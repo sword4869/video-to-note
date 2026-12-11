@@ -273,9 +273,6 @@ function applyUploadLimit(maxUploadMb, maxSubtitleMb) {
         : DEFAULT_MAX_SUBTITLE_MB;
     maxSubtitleBytes = subtitleMb * 1024 * 1024;
     maxSubtitleLabel = `${subtitleMb} MB`;
-    // 提示语统一由 updateFileInfo 出：上限数字以前在两个函数里各写一份，
-    // 后端放到 2GB 时前端那份还留在 500MB
-    updateFileInfo();
 }
 
 function bindEvents() {
@@ -400,7 +397,6 @@ function bindEvents() {
     initBiliLogin();
     bindListener('includeScreenshots', 'change', toggleScreenshotSettings);
     bindListener('localFile', 'change', () => {
-        updateFileInfo();
         resetSubmitLabel();
     });
     initThemeControl();
@@ -1664,7 +1660,6 @@ function toggleSourceType() {
     const recognitionTab = byId('settingsTabRecognition');
     if (recognitionTab) recognitionTab.hidden = isSubtitle;
     if (isSubtitle && activeSettingsTab() === 'recognition') selectSettingsTab('model');
-    updateFileInfo();
     updateBiliHint();
     if (hasFile) {
         hideBiliPagesPanel();
@@ -1706,14 +1701,6 @@ function applyOutputMode() {
             const element = byId(id);
             if (element) element.hidden = transcript;
         });
-    const hint = byId('outputModeHint');
-    if (hint) {
-        hint.hidden = !transcript;
-        hint.textContent = transcript
-            ? '仅转录字幕：只读平台字幕或用本地 Whisper 转写，全程不调用大模型、不需要 API Key。'
-                + '产出带时间轴的字幕稿，可直接复制或下载，之后仍能在它基础上生成笔记。'
-            : '';
-    }
     resetSubmitLabel();
 }
 
@@ -2565,25 +2552,6 @@ function stopDouyinLoginPolling() {
         douyinLoginTimer = null;
     }
     byId('douyinLoginBtn').disabled = false;
-}
-
-function updateFileInfo() {
-    const fileInfo = byId('fileInfo');
-    if (!fileInfo) return;
-    const file = byId('localFile').files[0];
-    if (subtitleSourceSelected()) {
-        fileInfo.textContent = file
-            ? `${file.name} · ${formatBytes(file.size)}`
-            : `支持 .srt / .vtt，单个文件不超过 ${maxSubtitleLabel}；导入后直接生成笔记，不再下载与转写`;
-        return;
-    }
-    if (!fileSourceSelected()) {
-        fileInfo.textContent = `支持 B 站/抖音等视频链接与最大 ${maxUploadLabel} 的本地视频`;
-        return;
-    }
-    fileInfo.textContent = file
-        ? `${file.name} · ${formatBytes(file.size)}`
-        : `支持常见视频格式，单个文件不超过 ${maxUploadLabel}；大文件未勾选截图时自动只保留音频`;
 }
 
 function toggleScreenshotSettings() {

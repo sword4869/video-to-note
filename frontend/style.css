@@ -201,7 +201,7 @@ button, select { cursor: pointer; }
 
 body.settings-open { overflow: hidden; }
 
-.workspace-header h2, .workspace-header p, .section-heading h3,
+.section-heading h3,
 .section-note, .pipeline-note small, .error-panel p { margin: 0; }
 
 /* MCP 分类顶部的「服务在跑 + 可以接 agent」芯片：只做可发现性，点一下定位到地址 */
@@ -504,14 +504,12 @@ input[type="checkbox"] {
 
 .workspace-header {
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
+    align-items: center;
+    justify-content: flex-end;
     gap: 24px;
-    margin-bottom: 34px;
+    margin-bottom: 18px;
 }
-.workspace-header h2 { font-size: clamp(26px, 3vw, 36px); font-weight: 720; letter-spacing: 0; }
-.workspace-header p:not(.eyebrow) { max-width: 620px; margin-top: 8px; color: var(--text-soft); font-size: 14px; line-height: 1.6; }
-.eyebrow, .section-kicker { margin: 0 0 8px; color: var(--green); font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0; }
+.section-kicker { margin: 0 0 8px; color: var(--green); font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0; }
 .service-state { flex: none; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-muted); font-size: 12px; }
 
 .source-panel, .result-panel {
@@ -646,7 +644,6 @@ input[type="checkbox"] {
 .history-empty { margin: 0; padding: 20px 16px; color: var(--text-muted); font-size: 12px; }
 
 .source-main { min-width: 0; display: grid; gap: 12px; align-content: start; }
-.source-side { min-width: 0; }
 .source-controls { display: grid; grid-template-columns: 140px minmax(200px, 1fr) auto auto; gap: 10px; align-items: end; }
 .source-controls .field { margin: 0; }
 /* 链接输入框内圈的播放键：只有这个链接能在页面里播时才出现 */
@@ -685,8 +682,6 @@ input[type="checkbox"] {
 .file-picker input { width: 100%; min-height: auto; padding: 0; border: 0; background: transparent; color: var(--text-soft); }
 .file-picker > span { display: none; }
 .submit-button { min-width: 124px; }
-.source-meta { display: flex; justify-content: space-between; gap: 16px; margin-top: 11px; color: var(--text-muted); font-size: 11px; }
-.output-mode-hint { margin: 11px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 
 .compact-button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
 .recent-task-list {
@@ -1135,7 +1130,6 @@ input[type="checkbox"] {
     .mode-control label { min-width: 0; }
     .source-controls { grid-template-columns: 1fr; }
     .submit-button { width: 100%; }
-    .source-meta { flex-direction: column; gap: 5px; }
     .progress-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .task-island.transcript-mode .progress-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .transcript-line { grid-template-columns: 92px minmax(0, 1fr); gap: 8px; }
