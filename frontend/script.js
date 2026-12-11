@@ -10,6 +10,8 @@ const CUSTOM_PROFILE_PREFIX = 'custom:';
 const PREFS_KEY = 'vtn_prefs';
 const PREFS_SCHEMA = 2;
 const PREFS_DEBOUNCE_MS = 250;
+// 输入框的「最近链接」下拉最多记多少条：提交成功或粘贴进来的链接，由持久化偏好统一落盘。
+const LINK_HISTORY_LIMIT = 12;
 // 旧版本每个设置一个散装键，仅用于一次性迁移，读取后立即删除。
 const LEGACY_PREFERENCE_KEYS = [
     'llm_provider',
@@ -382,11 +384,18 @@ function bindEvents() {
             biliHintDebounce = window.setTimeout(() => updateBiliHint(), 300);
             scheduleBiliPagesPreview();
             updateVideoPlayButton();
+            refreshLinkHistory();
         });
         videoUrl.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter' && !event.isComposing) startSummary();
+            // ↑↓/Esc 归历史下拉；Enter 只在明确选中某条时填入，其余情况照旧直接提交
+            if (handleLinkHistoryKeydown(event)) return;
+            if (event.key === 'Enter' && !event.isComposing) {
+                closeLinkHistory();
+                startSummary();
+            }
         });
     }
+    initLinkHistory();
     bindListener('biliHintScanBtn', 'click', startBiliLogin);
     bindListener('biliHintManualBtn', 'click', revealBiliCredentials);
     bindListener('douyinLoginBtn', 'click', startDouyinLogin);
@@ -585,6 +594,8 @@ function renderRecentTasks(tasks) {
     const list = byId('recentTaskList');
     list.replaceChildren();
     updateRecentTasksBadge(tasks);
+    // 老用户第一次升级时，用现有任务里的链接回填历史下拉（只回填一次，删掉的不会被重新加回）
+    seedLinkHistoryFromTasks(tasks);
     recentTasksSyncedAt = Date.now() / 1000;
     recentTaskRows = new Map();
     tasks.forEach((task) => {
@@ -785,7 +796,11 @@ function defaultPrefs() {
             output_mode: 'note'
         },
         ui: { theme: 'system', mcp_hint_seen: false, result_split: 52 },
-        update: { ignored_version: '' }
+        update: { ignored_version: '' },
+        // 最近提交成功 / 粘贴过的链接：浏览器的自动填充气泡宽度封顶（Chromium 456px）且单行省略，
+        // 长 BV 链接永远看不全，这里自己存一份，给输入框画一条能看全的历史下拉。
+        links: [],
+        links_seeded: false
     };
 }
 
@@ -971,6 +986,13 @@ function mergePrefs(stored) {
         const ratio = Number(stored.ui.result_split);
         if (ratio >= RESULT_SPLIT_MIN && ratio <= RESULT_SPLIT_MAX) next.ui.result_split = ratio;
     }
+    // 最近链接只认字符串：手改坏的值直接丢掉，别让渲染时抛错
+    if (Array.isArray(stored.links)) {
+        next.links = stored.links
+            .filter((value) => typeof value === 'string' && value)
+            .slice(0, LINK_HISTORY_LIMIT);
+    }
+    next.links_seeded = stored.links_seeded === true;
     return next;
 }
 
@@ -1297,7 +1319,12 @@ function resetPreferences() {
     } catch (error) {
         console.warn('[VideoToNo] 清除偏好失败：', error);
     }
+    // 恢复默认只管模型档案、识别参数和主题；最近链接是用户自己的数据，顺手清掉很反直觉
+    const keptLinks = Array.isArray(prefs.links) ? prefs.links : [];
+    const keptLinksSeeded = prefs.links_seeded === true;
     prefs = defaultPrefs();
+    prefs.links = keptLinks;
+    prefs.links_seeded = keptLinksSeeded;
     applyPreferencesToForm();
     persistPrefs();
     showToast('已恢复默认偏好', 'info');
@@ -3084,6 +3111,8 @@ async function startSummary(options = {}) {
         loadRecentTasks(true);
         if (data.reused_task_id) addLog(`已复用任务 ${data.reused_task_id} 的中间结果`, 'success');
         addLog(`任务已创建：${currentTaskId}`, 'success');
+        // 只记提交成功的链接：失败/取消的提交不该进历史
+        rememberLink(request.videoUrl);
         setTaskActive(true);
         startElapsedTimer(0);
         setTaskState('processing', '处理中');
@@ -4419,6 +4448,243 @@ function updateVideoPlayButton() {
         ? normalizeVideoInput(byId('videoUrl').value)
         : null;
     button.hidden = !(url && isBilibiliUrl(url));
+}
+
+// ---- 链接输入框的「最近链接」下拉 ----
+// 浏览器自带的自动填充气泡宽度封顶（Chromium 里是 456px）且单行省略，长 BV 链接
+// 永远只能看到前 30 来个字符；这里自己画一条：宽度跟输入框对齐、可折行、可逐条删。
+let linkHistoryOpen = false;
+let linkHistoryActive = -1;
+let linkHistoryItems = [];
+// 选中条目后代码里会把焦点挪回输入框，别让这次 focus 又把下拉重新打开
+let linkHistoryFocusGuard = false;
+
+function linkHistorySource() {
+    return Array.isArray(prefs.links) ? prefs.links : [];
+}
+
+function filteredLinkHistory() {
+    const input = byId('videoUrl');
+    if (!input) return [];
+    const raw = input.value.trim();
+    // 粘贴的是分享文本时，按里面抽出来的链接过滤，否则永远匹配不到刚记下的那条
+    const query = (normalizeVideoInput(raw) || raw).toLowerCase();
+    const matches = query
+        ? linkHistorySource().filter((url) => url.toLowerCase().includes(query))
+        : linkHistorySource();
+    return matches.slice(0, LINK_HISTORY_LIMIT);
+}
+
+// 提交成功或粘贴链接时调用：去重后放到最前面，超过上限的丢掉；没识别出链接返回 false
+function rememberLink(rawUrl) {
+    const url = normalizeVideoInput(rawUrl);
+    if (!url) return false;
+    prefs.links = [url, ...linkHistorySource().filter((item) => item !== url)]
+        .slice(0, LINK_HISTORY_LIMIT);
+    persistPrefs();
+    if (linkHistoryOpen) renderLinkHistory();
+    return true;
+}
+
+function forgetLink(url) {
+    if (!url) return;
+    prefs.links = linkHistorySource().filter((item) => item !== url);
+    persistPrefs();
+    if (linkHistoryOpen) renderLinkHistory();
+}
+
+// 升级回填：只做一次，用户删掉的条目不会因为下次拉任务列表又冒出来
+function seedLinkHistoryFromTasks(tasks) {
+    if (prefs.links_seeded || !Array.isArray(tasks)) return;
+    const links = linkHistorySource().slice();
+    const known = new Set(links);
+    tasks.forEach((task) => {
+        const url = normalizeVideoInput(task && task.source_url);
+        if (!url || known.has(url)) return;
+        known.add(url);
+        links.push(url);
+    });
+    prefs.links = links.slice(0, LINK_HISTORY_LIMIT);
+    prefs.links_seeded = true;
+    persistPrefs();
+    if (linkHistoryOpen) renderLinkHistory();
+}
+
+function renderLinkHistory() {
+    const panel = byId('linkHistoryPanel');
+    const input = byId('videoUrl');
+    if (!panel || !input) return;
+    linkHistoryItems = filteredLinkHistory();
+    if (linkHistoryActive >= linkHistoryItems.length) linkHistoryActive = -1;
+    panel.replaceChildren();
+    linkHistoryItems.forEach((url, index) => {
+        const row = document.createElement('div');
+        row.className = 'url-history-item';
+        row.id = `linkHistoryOption${index}`;
+        row.dataset.historyIndex = String(index);
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', String(index === linkHistoryActive));
+        row.title = url;
+        if (index === linkHistoryActive) row.classList.add('is-active');
+
+        const text = document.createElement('span');
+        text.className = 'url-history-text';
+        text.textContent = url;
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'url-history-delete';
+        remove.dataset.historyDelete = String(index);
+        remove.title = '删除这条记录';
+        remove.setAttribute('aria-label', `删除最近链接 ${url}`);
+        remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+
+        row.append(text, remove);
+        panel.append(row);
+    });
+    if (!linkHistoryItems.length) {
+        closeLinkHistory();
+        return;
+    }
+    if (linkHistoryActive >= 0) {
+        input.setAttribute('aria-activedescendant', `linkHistoryOption${linkHistoryActive}`);
+    } else {
+        input.removeAttribute('aria-activedescendant');
+    }
+    panel.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+}
+
+function openLinkHistory() {
+    const input = byId('videoUrl');
+    const panel = byId('linkHistoryPanel');
+    const sourceType = byId('sourceType');
+    if (!input || !panel || input.disabled || linkHistoryFocusGuard) return;
+    if (sourceType && sourceType.value !== 'url') return;
+    if (!linkHistorySource().length) return;
+    linkHistoryOpen = true;
+    linkHistoryActive = -1;
+    renderLinkHistory();
+}
+
+function closeLinkHistory() {
+    linkHistoryOpen = false;
+    linkHistoryActive = -1;
+    const panel = byId('linkHistoryPanel');
+    if (panel) panel.hidden = true;
+    const input = byId('videoUrl');
+    if (input) {
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+    }
+}
+
+// 边输入边过滤；过滤后清掉 ↑↓ 的选中态，避免回车填到看不见的条目
+function refreshLinkHistory() {
+    if (!linkHistoryOpen) return;
+    linkHistoryActive = -1;
+    renderLinkHistory();
+}
+
+function setLinkHistoryActive(index) {
+    linkHistoryActive = index;
+    linkHistoryItems.forEach((_url, itemIndex) => {
+        const row = byId(`linkHistoryOption${itemIndex}`);
+        if (!row) return;
+        const isActive = itemIndex === index;
+        row.classList.toggle('is-active', isActive);
+        row.setAttribute('aria-selected', String(isActive));
+        if (isActive) row.scrollIntoView({ block: 'nearest' });
+    });
+    const input = byId('videoUrl');
+    if (!input) return;
+    if (index >= 0) input.setAttribute('aria-activedescendant', `linkHistoryOption${index}`);
+    else input.removeAttribute('aria-activedescendant');
+}
+
+function chooseLinkHistoryItem(index) {
+    const input = byId('videoUrl');
+    const url = linkHistoryItems[index];
+    if (!input || !url) return;
+    const hadFocus = document.activeElement === input;
+    closeLinkHistory();
+    input.value = url;
+    if (!hadFocus) {
+        linkHistoryFocusGuard = true;
+        input.focus();
+        linkHistoryFocusGuard = false;
+    }
+    // 走一遍真实的 input 事件，播放键、分 P 预览和 B 站提示才会跟着更新
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    rememberLink(url);
+}
+
+function handleLinkHistoryKeydown(event) {
+    if (event.isComposing || !linkHistoryOpen) return false;
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeLinkHistory();
+        return true;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (!linkHistoryItems.length) return false;
+        event.preventDefault();
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        const next = linkHistoryActive < 0
+            ? (step > 0 ? 0 : linkHistoryItems.length - 1)
+            : (linkHistoryActive + step + linkHistoryItems.length) % linkHistoryItems.length;
+        setLinkHistoryActive(next);
+        return true;
+    }
+    // 已经用 ↑↓ 选中条目时回车是「填入」；没选中时保持原来的「回车直接提交」
+    if (event.key === 'Enter' && linkHistoryActive >= 0) {
+        event.preventDefault();
+        chooseLinkHistoryItem(linkHistoryActive);
+        return true;
+    }
+    return false;
+}
+
+function initLinkHistory() {
+    const input = byId('videoUrl');
+    const panel = byId('linkHistoryPanel');
+    if (!input || !panel) return;
+    input.addEventListener('focus', openLinkHistory);
+    input.addEventListener('click', () => {
+        if (!linkHistoryOpen) openLinkHistory();
+    });
+    input.addEventListener('blur', closeLinkHistory);
+    // 粘贴进来就记一条：不必等提交成功（浏览器那份自动填充已经关了，这里要马上有东西可选）
+    input.addEventListener('paste', (event) => {
+        const text = event.clipboardData ? event.clipboardData.getData('text') : '';
+        if (!rememberLink(text)) return;
+        // 等浏览器把剪贴板内容写进输入框再展开：过滤条件就是刚粘贴的这条，而不是旧的输入
+        window.setTimeout(() => {
+            if (document.activeElement === input) openLinkHistory();
+        }, 0);
+    });
+    panel.addEventListener('mousedown', (event) => {
+        // 点条目 / 删除按钮时别让输入框失焦：失焦会先关面板，click 就落空了
+        event.preventDefault();
+    });
+    panel.addEventListener('click', (event) => {
+        const removeButton = event.target.closest('[data-history-delete]');
+        if (removeButton) {
+            event.stopPropagation();
+            forgetLink(linkHistoryItems[Number(removeButton.dataset.historyDelete)]);
+            byId('videoUrl').focus();
+            return;
+        }
+        const row = event.target.closest('[data-history-index]');
+        if (row) chooseLinkHistoryItem(Number(row.dataset.historyIndex));
+    });
+    document.addEventListener('pointerdown', (event) => {
+        if (!linkHistoryOpen) return;
+        const field = byId('urlField');
+        if ((field && field.contains(event.target)) || panel.contains(event.target)) return;
+        closeLinkHistory();
+    });
 }
 
 function openLinkPreview() {

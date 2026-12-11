@@ -98,11 +98,14 @@
                         </label>
                         <div id="urlField" class="field source-input-field url-field">
                             <label class="sr-only" for="videoUrl">视频链接</label>
-                            <input type="url" id="videoUrl" placeholder="粘贴 B 站或抖音视频链接，也支持分享文本">
+                            <input type="url" id="videoUrl" placeholder="粘贴 B 站或抖音视频链接，也支持分享文本" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="linkHistoryPanel" aria-haspopup="listbox">
                             <!-- 链接里的视频可以直接在页面里看：不占正文、不偷偷联网，点它才解析 -->
                             <button id="videoPlayBtn" class="url-play-btn" type="button" hidden title="在页面里播放该链接的视频" aria-label="在页面里播放该链接的视频">
                                 <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5.6 3.3v9.4c0 .5.54.8.96.54l7.1-4.7a.63.63 0 0 0 0-1.06l-7.1-4.7a.63.63 0 0 0-.96.52Z"/></svg>
                             </button>
+                            <!-- 浏览器自带的自动填充气泡宽度封顶（Chromium 里 456px）且单行省略，
+                                 长 BV 链接永远看不全：这里自己画一条「最近链接」，宽度跟输入框对齐 -->
+                            <div id="linkHistoryPanel" class="url-history" role="listbox" aria-label="最近使用的链接" hidden></div>
                         </div>
                         <label id="fileField" class="file-picker" hidden>
                             <input type="file" id="localFile" accept="video/*,audio/*">
@@ -581,6 +584,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261211-6"></script>
+<script src="script.js?v=20261211-8"></script>
 </body>
 </html>

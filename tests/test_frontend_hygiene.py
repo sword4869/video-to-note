@@ -272,3 +272,31 @@ def test_link_play_button_previews_in_the_result_slot() -> None:
     # 粘贴链接不再自己解析预览流；输入区的常驻播放器也已经删掉
     assert "scheduleBiliPreview" not in SCRIPT
     assert 'id="biliPreviewPanel"' not in PAGE
+
+
+def test_link_history_is_rendered_by_the_page_not_the_browser() -> None:
+    """浏览器的自动填充气泡不能改宽：Chromium 里封顶 456px 且单行省略，
+    长 BV 链接永远只露前三十来个字符。输入框必须有自己的「最近链接」，
+    宽度跟输入框对齐、能折行/悬停看全文、逐条可删，同时关掉浏览器那份。
+    """
+    assert 'id="linkHistoryPanel"' in PAGE, "输入框下面没有自己的历史下拉"
+    assert re.search(r'<input type="url" id="videoUrl"[^>]*autocomplete="off"', PAGE), (
+        "没关掉浏览器自带的自动填充，会和页面下拉叠成两层"
+    )
+    for name in (
+        "initLinkHistory",
+        "renderLinkHistory",
+        "handleLinkHistoryKeydown",
+        "rememberLink",
+        "seedLinkHistoryFromTasks",
+    ):
+        assert f"function {name}(" in SCRIPT, f"缺少 {name}"
+    assert "handleLinkHistoryKeydown(event)" in SCRIPT, "输入框没把 ↑↓ / Esc 交给历史下拉"
+    assert "rememberLink(request.videoUrl);" in SCRIPT and "seedLinkHistoryFromTasks(tasks);" in SCRIPT, (
+        "提交成功与历史任务都没回填最近链接"
+    )
+    assert "addEventListener('paste'" in SCRIPT and "rememberLink(text)" in SCRIPT, (
+        "粘贴进输入框的链接没记进历史，浏览器自动填充关了之后新用户会看到空列表"
+    )
+    assert ".url-history" in STYLE and "url-history-delete" in SCRIPT
+    assert "data-history-delete" in SCRIPT and "data-history-index" in SCRIPT
