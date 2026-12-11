@@ -5,6 +5,7 @@ import importlib.util
 import io
 import ipaddress
 import json
+import mmap
 import os
 import re
 import shutil
@@ -1044,12 +1045,62 @@ def resolve_task_media(task_id: str) -> Path | None:
     return None
 
 
+_PURE_AUDIO_SUFFIXES = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
+_MP4_SUFFIXES = {".mp4", ".m4s", ".mov"}
+_WEBM_SUFFIXES = {".webm", ".mkv"}
+_WEBM_AUDIO_MARKERS = (b"A_OPUS", b"A_VORBIS", b"A_AAC", b"A_MP3", b"A_FLAC", b"A_PCM")
+_WEBM_VIDEO_MARKERS = (b"V_VP", b"V_MPEG", b"V_AV1")
+
+
+def media_has_audio(path: Path) -> bool:
+    """这份文件里有没有音轨。
+
+    结果区播放器优先播本地文件（离线、免登录），但「平台预览视频」是按
+    ``worstvideo`` 这类**纯画面**格式下载的：双击某条字幕跳过去，画面在动、
+    却没有声音。前端需要这个标记，才能在这类任务上改用带音轨的 B 站流。
+
+    判不出来就当作**有**音轨：宁可保持现状，也不要把本来能出声的文件当成哑的。
+    """
+    suffix = path.suffix.lower()
+    if suffix in _PURE_AUDIO_SUFFIXES:
+        return True
+    if suffix not in _MP4_SUFFIXES and suffix not in _WEBM_SUFFIXES:
+        return True
+    try:
+        with path.open("rb") as handle:
+            if path.stat().st_size <= 0:
+                return True
+            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                if suffix in _MP4_SUFFIXES:
+                    saw_track = False
+                    cursor = 0
+                    while True:
+                        index = view.find(b"hdlr", cursor)
+                        if index < 0:
+                            break
+                        saw_track = True
+                        # hdlr 载荷：version/flags(4) + pre_defined(4) + handler_type(4)
+                        if view[index + 12:index + 16] == b"soun":
+                            return True
+                        cursor = index + 4
+                    # 有轨道但都不是音频轨，才算「纯画面」；一个 hdlr 都没扫到就不知道
+                    return not saw_track
+                found_audio = any(view.find(marker) >= 0 for marker in _WEBM_AUDIO_MARKERS)
+                if found_audio:
+                    return True
+                found_video = any(view.find(marker) >= 0 for marker in _WEBM_VIDEO_MARKERS)
+                return not found_video
+    except (OSError, ValueError):
+        return True
+
+
 def describe_task_media(task_id: str, *, multi_page: bool = False) -> dict[str, Any]:
     """结果区播放器要的元信息：本地有没有能播的文件、是不是合并过的多 P。
 
     没有本地文件时并没有"不能跳"，前端还可以拿 ``source_url`` 去解析 B 站预览流；
     ``bili_multi_page`` 是提醒它别跳：多 P 合并后的时间戳是跨 P 累计的，单 P 预览
-    对不上，跳过去会落到错的位置。
+    对不上，跳过去会落到错的位置。``has_audio`` 让前端知道本地这份是不是纯画面
+    （平台预览视频就没有音轨），从而改走带声音的 B 站流。
     """
     path = resolve_task_media(task_id)
     if path is None:
@@ -1058,6 +1109,7 @@ def describe_task_media(task_id: str, *, multi_page: bool = False) -> dict[str, 
             "kind": None,
             "name": None,
             "bytes": 0,
+            "has_audio": False,
             "bili_multi_page": multi_page,
         }
     return {
@@ -1065,6 +1117,7 @@ def describe_task_media(task_id: str, *, multi_page: bool = False) -> dict[str, 
         "kind": "audio" if path.suffix.lower() in AUDIO_MEDIA_SUFFIXES else "video",
         "name": path.name,
         "bytes": path.stat().st_size,
+        "has_audio": media_has_audio(path),
         "bili_multi_page": multi_page,
     }
 

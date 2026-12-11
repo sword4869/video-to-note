@@ -258,6 +258,17 @@ def test_link_play_button_previews_in_the_result_slot() -> None:
     # 预览块借用结果区的位置：开的时候要把结果区播放器让出来
     body = SCRIPT.split("function openLinkPreview(", 1)[1].split("\n}\n", 1)[0]
     assert "previewMediaWasVisible" in body and "resultMedia.hidden = true" in body
+    # 点「开始生成 / 转写」不能把正在播的预览关掉（用户反馈过），结果落地时也让位
+    reset_body = SCRIPT.split("function resetTaskView(", 1)[1].split("\n}\n", 1)[0]
+    assert "closeLinkPreview" not in reset_body, "开始任务时把正在播的预览关掉了"
+    result_body = SCRIPT.split("async function showResult(", 1)[1].split("\n}\n", 1)[0]
+    assert "closeLinkPreview" not in result_body, "结果落地时把正在播的预览关掉了"
+    apply_body = SCRIPT.split("function applyResultMedia(", 1)[1].split("\n}\n", 1)[0]
+    assert "yieldResultMediaToPreview();" in apply_body, "结果播放器没给预览让位"
+    # 有结果时预览要挪进左栏：用户要的是「视频在左、字幕在右」，不能把字幕挤到下面
+    assert "function mountPreviewIntoResult(" in SCRIPT
+    assert "syncPreviewLayout();" in result_body, "结果落地时没把预览搬回左栏"
+    assert "syncPreviewLayout();" in reset_body, "开始任务时没把预览退回独立位置"
     # 粘贴链接不再自己解析预览流；输入区的常驻播放器也已经删掉
     assert "scheduleBiliPreview" not in SCRIPT
     assert 'id="biliPreviewPanel"' not in PAGE

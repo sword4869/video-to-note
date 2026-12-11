@@ -91,6 +91,7 @@ def test_media_descriptor_tells_audio_apart_from_video(
         "kind": "audio",
         "name": "input.m4a",
         "bytes": 3,
+        "has_audio": True,
         "bili_multi_page": False,
     }
 
@@ -109,3 +110,39 @@ def test_task_payload_flags_multi_page_bilibili_tasks(
     media = main.task_status_payload(TASK_ID, task)["media"]
     assert media["available"] is True
     assert media["bili_multi_page"] is True
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+
+def _track(handler: bytes) -> bytes:
+    # hdlr 载荷：version/flags(4) + pre_defined(4) + handler_type(4)
+    return _box(b"hdlr", b"\x00" * 8 + handler)
+
+
+def test_media_descriptor_flags_silent_preview_videos(tmp_path: Path) -> None:
+    """平台预览视频是纯画面轨：前端要靠这个标记改用带声音的 B 站流。
+
+    B 站任务回看时「点时间轴有画面没声音」就是这里漏了：preview.mp4 按
+    worstvideo 下载，从来没有音轨。
+    """
+    silent = tmp_path / "preview.mp4"
+    silent.write_bytes(_box(b"ftyp", b"isom") + _box(b"moov", _track(b"vide")))
+    assert main.media_has_audio(silent) is False
+
+    with_audio = tmp_path / "input.mp4"
+    with_audio.write_bytes(
+        _box(b"ftyp", b"isom")
+        + _box(b"moov", _track(b"vide") + _track(b"soun"))
+    )
+    assert main.media_has_audio(with_audio) is True
+
+    # 纯音频文件不用嗅，直接算有声音
+    (tmp_path / "input.m4a").write_bytes(b"aac")
+    assert main.media_has_audio(tmp_path / "input.m4a") is True
+
+    # 看不出轨道结构的文件不能瞎判成哑的
+    unknown = tmp_path / "odd.mp4"
+    unknown.write_bytes(b"not-a-real-mp4")
+    assert main.media_has_audio(unknown) is True

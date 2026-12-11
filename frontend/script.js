@@ -679,6 +679,8 @@ function formatElapsedCompact(value) {
 }
 
 async function openRecentTask(taskId) {
+    // 历史任务是另一条视频：输入框里那个链接的预览先收起来，别让它挡住新结果
+    closeLinkPreview({ restoreFocus: false });
     try {
         const response = await fetch(`${API_BASE}/task/${encodeURIComponent(taskId)}`, {
             cache: 'no-store'
@@ -3372,7 +3374,6 @@ function renderElapsedTime(rawSeconds) {
 }
 
 function resetTaskView() {
-    closeLinkPreview({ restoreFocus: false });
     stopPolling();
     resetElapsedTimer();
     setTaskActive(false);
@@ -3393,6 +3394,7 @@ function resetTaskView() {
     setResultLayout();
     showTaskIsland();
     byId('resultArea').hidden = true;
+    syncPreviewLayout();
     byId('taskError').hidden = true;
     byId('downloadMdBtn').disabled = true;
     byId('copyNoteBtn').disabled = true;
@@ -3814,7 +3816,6 @@ function createLogEntry(message, type = 'info', includeTime = false) {
 }
 
 async function showResult(result, taskContext = null) {
-    closeLinkPreview({ restoreFocus: false });
     if (!result || typeof result !== 'object') {
         failTask('任务完成，但后端未返回可用的结果');
         return false;
@@ -3852,6 +3853,7 @@ async function showResult(result, taskContext = null) {
         decorateNoteTimestamps(content);
     }
     byId('resultArea').hidden = false;
+    syncPreviewLayout();
     byId('downloadMdBtn').disabled = false;
     byId('copyNoteBtn').disabled = false;
     const outputDirectory = typeof result.output_directory === 'string'
@@ -3980,8 +3982,24 @@ function normalizeMedia(value) {
     return {
         available: Boolean(media.available),
         kind: media.kind === 'audio' ? 'audio' : (media.kind === 'video' ? 'video' : null),
+        // 后端会嗅一下本地文件有没有音轨：平台预览视频是纯画面，播起来没有声音
+        has_audio: media.has_audio !== false,
         bili_multi_page: Boolean(media.bili_multi_page),
     };
+}
+
+// 这条任务能不能在页面里解析 B 站流（单 P、有链接）：本地文件没音轨时靠它兜底
+function hasBiliPreviewSource() {
+    return Boolean(currentSourceUrl)
+        && isBilibiliUrl(currentSourceUrl)
+        && !(currentMedia && currentMedia.bili_multi_page);
+}
+
+// 本地文件能用来「看视频」吗：带音轨，或者虽然没音轨但没有 B 站流可退
+function localMediaUsableForPlayback() {
+    if (!currentMedia || !currentMedia.available) return false;
+    const silentLocal = currentMedia.kind === 'video' && currentMedia.has_audio === false;
+    return !(silentLocal && hasBiliPreviewSource());
 }
 
 // 现在点时间轴能不能跳：有本地文件必跳；B 站单 P 任务可以按需去解析预览流；
@@ -4036,16 +4054,53 @@ function setResultLayout() {
     const panel = byId('resultMediaPanel');
     const splitter = byId('resultSplitter');
     if (!body) return;
-    const hasVideo = Boolean(panel)
+    const previewMounted = previewIsInResult();
+    const hasVideo = previewMounted || (Boolean(panel)
         && !panel.hidden
         && !panel.classList.contains('is-audio')
         && !panel.classList.contains('is-placeholder')
-        && !panel.classList.contains('is-collapsed');
+        && !panel.classList.contains('is-collapsed'));
     body.classList.toggle('is-split', hasVideo);
     body.classList.toggle('is-single', !hasVideo);
     if (splitter) splitter.hidden = !hasVideo;
     document.body.classList.toggle('has-result-split', hasVideo);
     if (hasVideo) applyResultSplitRatio(resultSplitRatio);
+}
+
+// 有结果时预览不能另起一摊：把预览块挪进结果区左栏，右栏仍是字幕/笔记，
+// 这样「视频在左、字幕在右」的版式不会因为看预览被打散。
+function previewIsInResult() {
+    const section = byId('previewSection');
+    return Boolean(section && section.classList.contains('is-in-result'));
+}
+
+function mountPreviewIntoResult() {
+    const section = byId('previewSection');
+    const body = byId('resultBody');
+    const splitter = byId('resultSplitter');
+    if (!section || !body || !splitter || section.classList.contains('is-in-result')) return;
+    body.insertBefore(section, splitter);
+    section.classList.add('is-in-result');
+}
+
+function unmountPreviewFromResult() {
+    const section = byId('previewSection');
+    const resultArea = byId('resultArea');
+    if (!section || !resultArea || !section.classList.contains('is-in-result')) return;
+    section.classList.remove('is-in-result');
+    // 回它自己的位置：结果区之前（main 里就在 resultArea 前面）
+    resultArea.parentNode.insertBefore(section, resultArea);
+}
+
+// 预览是否该进左栏只看「结果区在不在」；任务跑起来时结果区会先隐藏，
+// 预览就退回独立的一块，等结果落地再自动搬回左栏。
+function syncPreviewLayout() {
+    const section = byId('previewSection');
+    if (!section) return;
+    const resultVisible = !byId('resultArea').hidden;
+    if (!section.hidden && resultVisible) mountPreviewIntoResult();
+    else unmountPreviewFromResult();
+    setResultLayout();
 }
 
 function initResultSplitter() {
@@ -4151,22 +4206,27 @@ function applyResultMedia(taskContext) {
         loadButton.disabled = false;
         loadButton.textContent = '加载播放器';
     }
-    if (!currentMedia.available) {
-        // 只有链接的任务：打开笔记不偷偷联网，但把播放器的位置留下来，
-        // 点「加载播放器」或字幕时间才去解析 B 站流。
-        const playableLink = Boolean(currentSourceUrl)
-            && isBilibiliUrl(currentSourceUrl)
-            && !currentMedia.bili_multi_page;
+    const playableLink = hasBiliPreviewSource();
+    // 本地这份是纯画面（平台预览视频）时，直接交给 B 站流：点时间轴要有声音
+    const silentLocal = currentMedia.available
+        && currentMedia.kind === 'video'
+        && currentMedia.has_audio === false;
+    if (!currentMedia.available || (silentLocal && playableLink)) {
         if (!playableLink) {
             panel.hidden = true;
             setResultLayout();
             return;
         }
+        // 只有链接（或本地没音轨）的任务：打开笔记不偷偷联网，但把播放器的位置
+        // 留下来，点「加载播放器」或字幕时间才去解析带声音的 B 站流。
         panel.hidden = false;
         panel.classList.add('is-placeholder');
         byId('resultVideo').hidden = true;
         if (loadButton) loadButton.hidden = false;
-        setResultMediaStatus('点「加载播放器」或字幕时间开始播放');
+        setResultMediaStatus(silentLocal
+            ? '本地预览没有音轨：点「加载播放器」或字幕时间用 B 站流播放'
+            : '点「加载播放器」或字幕时间开始播放');
+        yieldResultMediaToPreview();
         setResultLayout();
         return;
     }
@@ -4180,21 +4240,42 @@ function applyResultMedia(taskContext) {
     const video = byId('resultVideo');
     video.hidden = false;
     video.src = `${API_BASE}/task/${encodeURIComponent(currentTaskId)}/media`;
-    setResultMediaStatus('点字幕行或笔记里的时间可跳转');
+    setResultMediaStatus(silentLocal
+        ? '这份本地文件没有音轨，只能看画面'
+        : '点字幕行或笔记里的时间可跳转');
+    yieldResultMediaToPreview();
     setResultLayout();
+}
+
+// 链接预览正占着屏幕时，结果区播放器先不露面：页面上只留一块视频。
+// 关掉预览时 closeLinkPreview 会按这个标记把它恢复出来。
+function yieldResultMediaToPreview() {
+    const preview = byId('previewSection');
+    const panel = byId('resultMediaPanel');
+    if (!preview || preview.hidden || !panel || panel.hidden) return;
+    panel.hidden = true;
+    previewMediaWasVisible = true;
 }
 
 function jumpToTime(seconds) {
     if (!Number.isFinite(seconds)) return;
-    if (currentMedia && currentMedia.available) {
+    // 预览和任务视频不是同一条：点时间轴说明要看任务那条，先收起预览
+    const preview = byId('previewSection');
+    if (preview && !preview.hidden) closeLinkPreview({ restoreFocus: false });
+    if (localMediaUsableForPlayback()) {
         seekResultVideo(seconds);
         return;
     }
-    if (currentSourceUrl && isBilibiliUrl(currentSourceUrl)) {
+    if (hasBiliPreviewSource()) {
         openBiliResultPlayer(seconds).catch((error) => {
             setResultMediaStatus(error.message);
             showToast(error.message, 'error');
         });
+        return;
+    }
+    if (currentMedia && currentMedia.available) {
+        // 非 B 站、本地又只有纯画面：只能静音看，跳还是要能跳
+        seekResultVideo(seconds);
         return;
     }
     showToast('这条任务没有可播放的视频，无法跳转', 'error');
@@ -4397,6 +4478,7 @@ function openLinkPreview() {
     }
     previewUrl = url;
     section.hidden = false;
+    syncPreviewLayout();
     section.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     resolvePreview(url, 0);
 }
@@ -4408,6 +4490,7 @@ function closeLinkPreview({ restoreFocus = true } = {}) {
     previewSession = null;
     const section = byId('previewSection');
     if (section) section.hidden = true;
+    unmountPreviewFromResult();
     byId('previewStatus').textContent = '';
     byId('previewLoginRow').hidden = true;
     byId('previewPageField').hidden = true;
