@@ -240,3 +240,24 @@ def test_builtin_provider_defaults_agree_between_front_and_back() -> None:
             f"{provider} 默认模型两边不一致：前端 {fields['defaultModel']} "
             f"≠ 后端 {model}"
         )
+
+
+def test_link_play_button_previews_in_the_result_slot() -> None:
+    """输入框右侧的播放键只在结果区那块位置开预览：关掉即销毁，不开第二个播放器。
+
+    1.4.8 之前首页那块「网页预览」常驻在输入区，结果页再出现一个跟随播放，
+    同一个视频在页面上出现两次（用户截图指出过）。现在播放器只有结果区这一处，
+    想看链接就先点这个键，在结果区的预览块里看；有任务结果时结果区播放器让位。
+    """
+    assert 'id="videoPlayBtn"' in PAGE, "链接输入框里没有播放键"
+    assert 'id="previewSection"' in PAGE, "播放键没有对应的预览块"
+    assert 'id="previewVideo"' in PAGE
+    assert "function openLinkPreview(" in SCRIPT
+    assert "function closeLinkPreview(" in SCRIPT
+    assert "bindListener('videoPlayBtn', 'click', openLinkPreview);" in SCRIPT
+    # 预览块借用结果区的位置：开的时候要把结果区播放器让出来
+    body = SCRIPT.split("function openLinkPreview(", 1)[1].split("\n}\n", 1)[0]
+    assert "previewMediaWasVisible" in body and "resultMedia.hidden = true" in body
+    # 粘贴链接不再自己解析预览流；输入区的常驻播放器也已经删掉
+    assert "scheduleBiliPreview" not in SCRIPT
+    assert 'id="biliPreviewPanel"' not in PAGE

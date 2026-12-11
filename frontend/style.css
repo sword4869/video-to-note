@@ -652,6 +652,28 @@ input[type="checkbox"] {
 
 .source-controls { display: grid; grid-template-columns: 140px minmax(200px, 1fr) auto auto; gap: 10px; align-items: end; }
 .source-controls .field { margin: 0; }
+/* 链接输入框内圈的播放键：只有这个链接能在页面里播时才出现 */
+.url-field { position: relative; }
+.url-field input { padding-right: 46px; }
+.url-play-btn {
+    position: absolute;
+    top: 50%;
+    right: 7px;
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    transform: translateY(-50%);
+    border: 0;
+    border-radius: 50%;
+    background: var(--blue-soft);
+    color: var(--blue);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+.url-play-btn:hover { background: var(--blue); color: var(--surface); }
+.url-play-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .file-picker {
     min-height: 40px;
     display: flex;
@@ -1038,6 +1060,9 @@ input[type="checkbox"] {
 @media (max-width: 900px) {
     .workspace { padding-top: 28px; }
     /* 窄屏没有并排的空间：退回上下叠放，播放器继续吸顶 */
+    .link-preview-head { flex-wrap: wrap; }
+    .link-preview-status { flex-basis: 100%; text-align: left; }
+    .link-preview-video { max-height: 46vh; }
     .result-body.is-split { display: block; }
     .result-body.is-split > .result-media {
         display: block;
@@ -1164,6 +1189,28 @@ input[type="checkbox"] {
     flex-wrap: wrap;
     margin-top: 14px;
 }
+
+/* 链接预览：摆在结果区这块位置，外观跟「跟随播放」同一套；关掉整块收起。
+   有任务结果时结果区播放器先让位，所以屏幕上始终只有一块视频。 */
+.link-preview {
+    margin-top: 18px;
+    padding: 10px 12px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+}
+.link-preview-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.link-preview-title { flex: none; color: var(--text); font-size: 12px; font-weight: 700; }
+.link-preview-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-soft); font-size: 12px; }
+.link-preview-meta { flex: none; color: var(--text-muted); font-size: 12px; }
+.link-preview-status { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 12px; text-align: right; }
+.link-preview-status.error { color: var(--red); }
+.link-preview-page select { min-height: 28px; padding: 2px 8px; font-size: 12px; }
+.link-preview-video { display: block; width: 100%; max-height: min(64vh, 640px); margin: 0 auto; border-radius: 4px; background: #000; }
+.link-preview-video[hidden] { display: none; }
+.link-preview-login { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; color: var(--text-muted); font-size: 12px; }
+.link-preview-login .button { min-height: 32px; padding: 5px 12px; font-size: 12px; }
 .asr-advice-card {
     position: relative;
     border-top: 2px solid var(--green);

@@ -300,6 +300,19 @@ function bindEvents() {
         setResultMediaCollapsed(!panel.classList.contains('is-collapsed'));
     });
     bindListener('resultMediaLoadBtn', 'click', loadResultBiliPlayer);
+    // 链接输入框里的播放键：在结果区那块的预览区里播，不开弹窗
+    bindListener('videoPlayBtn', 'click', openLinkPreview);
+    bindListener('previewCloseBtn', 'click', () => closeLinkPreview());
+    bindListener('previewLoginBtn', 'click', () => {
+        closeLinkPreview();
+        openSettingsModal('bili');
+        startBiliLogin();
+    });
+    bindListener('previewPage', 'change', () => {
+        if (!previewUrl) return;
+        resolvePreview(previewUrl, Number(byId('previewPage').value) || 1);
+    });
+    updateVideoPlayButton();
     initResultSplitter();
     setTaskIslandExpanded(false);
     bindListener('taskIslandToggle', 'click', () => setTaskIslandExpanded(!taskIslandExpanded));
@@ -361,6 +374,7 @@ function bindEvents() {
     bindListener('sourceType', 'change', () => {
         toggleSourceType();
         resetSubmitLabel();
+        updateVideoPlayButton();
     });
     bindPreferenceAutoSave();
     const videoUrl = byId('videoUrl');
@@ -370,6 +384,7 @@ function bindEvents() {
             window.clearTimeout(biliHintDebounce);
             biliHintDebounce = window.setTimeout(() => updateBiliHint(), 300);
             scheduleBiliPagesPreview();
+            updateVideoPlayButton();
         });
         videoUrl.addEventListener('keydown', (event) => {
             if (event.key === 'Enter' && !event.isComposing) startSummary();
@@ -558,6 +573,11 @@ function closeRecentTasksOnOutsideClick(event) {
 
 function closeOverlaysOnEscape(event) {
     if (event.key !== 'Escape') return;
+    const previewSection = byId('previewSection');
+    if (previewSection && !previewSection.hidden) {
+        closeLinkPreview();
+        return;
+    }
     if (recentTasksOpen) {
         setRecentTasksOpen(false);
         return;
@@ -676,6 +696,7 @@ async function openRecentTask(taskId) {
             byId('sourceType').value = 'local';
         }
         toggleSourceType();
+        updateVideoPlayButton();
         updateProgress(task.progress || 0);
         updateStep(task.step || 0);
         setTranscriptTaskView(task.output === 'transcript');
@@ -2252,6 +2273,7 @@ function pickBiliLibraryItem(url, title) {
     resetSubmitLabel();
     updateBiliHint();
     scheduleBiliPagesPreview();
+    updateVideoPlayButton();
     showToast(`已选中：${title || url}`, 'info');
 }
 
@@ -3350,6 +3372,7 @@ function renderElapsedTime(rawSeconds) {
 }
 
 function resetTaskView() {
+    closeLinkPreview({ restoreFocus: false });
     stopPolling();
     resetElapsedTimer();
     setTaskActive(false);
@@ -3791,6 +3814,7 @@ function createLogEntry(message, type = 'info', includeTime = false) {
 }
 
 async function showResult(result, taskContext = null) {
+    closeLinkPreview({ restoreFocus: false });
     if (!result || typeof result !== 'object') {
         failTask('任务完成，但后端未返回可用的结果');
         return false;
@@ -4324,6 +4348,254 @@ function mountResultBiliPlayer(payload) {
     // 挂上了才算这次会话可用：初始化失败时要留机会让下一次点击重新解析
     resultBiliSession = payload;
     setResultMediaStatus('B 站预览（点时间轴跳转）');
+}
+
+// ---- 链接预览弹窗：点输入框里的播放键才解析，关掉就销毁 ----
+// 和结果区播放器同一条后端链路（DASH 代理 + 本机登录态），但只活在这个弹窗里：
+// 不点播放键不发请求，关掉弹窗就 reset，正文里始终只有一个视频区域。
+let previewToken = 0;
+let previewPlayer = null;
+let previewSession = null;
+let previewUrl = '';
+// 预览借用了结果区播放器的位置：打开预览时先把已经显示的结果区播放器让出来，
+// 关掉时按这个标记恢复，避免屏幕上同时出现两块视频。
+let previewMediaWasVisible = false;
+
+// 播放键只在这个链接确实能播时才露出来：来源必须是链接，且是 B 站。
+function updateVideoPlayButton() {
+    const button = byId('videoPlayBtn');
+    if (!button) return;
+    const sourceType = byId('sourceType');
+    const url = sourceType && sourceType.value === 'url'
+        ? normalizeVideoInput(byId('videoUrl').value)
+        : null;
+    button.hidden = !(url && isBilibiliUrl(url));
+}
+
+function openLinkPreview() {
+    const url = normalizeVideoInput(byId('videoUrl').value);
+    if (!url || !isBilibiliUrl(url)) {
+        showToast('页面内播放只支持 B 站链接', 'error');
+        return;
+    }
+    const section = byId('previewSection');
+    if (!section) return;
+    // 已经开着就只换链接，不要重复记录「结果播放器原本是可见的」
+    if (section.hidden) {
+        previewMediaWasVisible = false;
+        const resultMedia = byId('resultMediaPanel');
+        if (resultMedia && !resultMedia.hidden) {
+            previewMediaWasVisible = true;
+            try {
+                byId('resultVideo').pause();
+            } catch {
+                // 还没开始播
+            }
+            resultMedia.hidden = true;
+            setResultLayout();
+        }
+    }
+    previewUrl = url;
+    section.hidden = false;
+    section.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    resolvePreview(url, 0);
+}
+
+// restoreFocus：用户自己点关闭 / Esc 时把焦点还给播放键；任务换了结果时静默收起。
+function closeLinkPreview({ restoreFocus = true } = {}) {
+    previewToken += 1;
+    resetPreviewPlayer();
+    previewSession = null;
+    const section = byId('previewSection');
+    if (section) section.hidden = true;
+    byId('previewStatus').textContent = '';
+    byId('previewLoginRow').hidden = true;
+    byId('previewPageField').hidden = true;
+    if (previewMediaWasVisible) {
+        previewMediaWasVisible = false;
+        const resultMedia = byId('resultMediaPanel');
+        if (resultMedia) {
+            resultMedia.hidden = false;
+            setResultLayout();
+        }
+    }
+    if (restoreFocus) {
+        const button = byId('videoPlayBtn');
+        if (button && !button.hidden) button.focus();
+    }
+}
+
+async function resolvePreview(url, page) {
+    const token = ++previewToken;
+    previewSession = null;
+    resetPreviewPlayer();
+    byId('previewVideo').hidden = true;
+    byId('previewLoginRow').hidden = true;
+    byId('previewPageField').hidden = true;
+    byId('previewTitle').textContent = 'B 站视频';
+    byId('previewMeta').textContent = '';
+    setPreviewStatus('正在解析视频…');
+    const body = { video_url: url };
+    if (page) body.page = page;
+    try {
+        const response = await fetch(`${API_BASE}/bili-preview/resolve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        if (token !== previewToken) return;
+        const payload = await response.json().catch(() => null);
+        if (token !== previewToken) return;
+        if (!response.ok) {
+            renderPreviewError(
+                (payload && payload.detail) || '这个链接暂时播不了',
+                response.status === 401
+            );
+            return;
+        }
+        mountPreview(payload);
+    } catch (error) {
+        if (token !== previewToken) return;
+        renderPreviewError(`播放失败：${error.message || '本机后端没有响应'}`);
+    }
+}
+
+function mountPreview(payload) {
+    if (!payload || !payload.manifest_url) {
+        renderPreviewError('后端没有返回可播放的流');
+        return;
+    }
+    previewSession = payload;
+    byId('previewTitle').textContent = payload.title || 'B 站视频';
+    byId('previewMeta').textContent = previewMetaText(payload);
+    renderPreviewPages(payload);
+    byId('previewVideo').hidden = false;
+    setPreviewStatus('');
+    startPreviewPlayback(payload);
+}
+
+function previewMetaText(payload) {
+    const parts = [];
+    if (Array.isArray(payload.pages) && payload.pages.length > 1) {
+        parts.push(`P${payload.page} ${payload.part || ''}`.trim());
+    }
+    const duration = formatPageDuration(payload.duration);
+    if (duration) parts.push(duration);
+    if (payload.height) parts.push(`${payload.height}P`);
+    return parts.join(' · ');
+}
+
+function renderPreviewPages(payload) {
+    const field = byId('previewPageField');
+    const select = byId('previewPage');
+    if (!field || !select) return;
+    const pages = Array.isArray(payload.pages) ? payload.pages : [];
+    if (pages.length <= 1) {
+        field.hidden = true;
+        return;
+    }
+    select.innerHTML = '';
+    pages.forEach((pageItem) => {
+        const option = document.createElement('option');
+        option.value = String(pageItem.page);
+        option.textContent = `P${pageItem.page} ${pageItem.part || ''}`.trim();
+        select.append(option);
+    });
+    select.value = String(payload.page);
+    field.hidden = false;
+}
+
+function startPreviewPlayback(payload) {
+    resetPreviewPlayer();
+    const video = byId('previewVideo');
+    if (!window.dashjs || !window.dashjs.MediaPlayer) {
+        usePreviewFallback(payload, '播放器脚本没有加载，已切换到兼容播放');
+        return;
+    }
+    let player = null;
+    try {
+        player = window.dashjs.MediaPlayer().create();
+        if (player.updateSettings) {
+            try {
+                const qualities = Array.isArray(payload.qualities) ? payload.qualities : [];
+                const topBitrate = qualities.reduce(
+                    (best, item) => Math.max(best, Number(item.bandwidth) || 0),
+                    0
+                );
+                player.updateSettings({
+                    debug: { logLevel: 2 },
+                    // 本机播放带宽通常充足：起始就按最高档估，避免先放 480P 再慢慢爬
+                    streaming: topBitrate > 0
+                        ? { abr: { initialBitrate: { video: topBitrate } } }
+                        : {}
+                });
+            } catch {
+                // 新版 dash.js 没有这些字段时跳过，不影响播放
+            }
+        }
+        player.on(window.dashjs.MediaPlayer.events.ERROR, () => {
+            if (previewPlayer !== player) return;
+            usePreviewFallback(payload, 'DASH 播放失败，已切换到兼容播放');
+        });
+        // 用户是点播放键进来的：直接开播，弹窗里才有画面（MSE 不播时不吐首帧）
+        player.initialize(video, payload.manifest_url, true);
+    } catch {
+        usePreviewFallback(payload, '播放器初始化失败，已切换到兼容播放');
+        return;
+    }
+    previewPlayer = player;
+    const started = video.play();
+    if (started && typeof started.catch === 'function') started.catch(() => {});
+}
+
+function usePreviewFallback(payload, message) {
+    resetPreviewPlayer();
+    const video = byId('previewVideo');
+    if (!payload || !payload.fallback_url) {
+        renderPreviewError(message || '播放器加载失败');
+        return;
+    }
+    video.hidden = false;
+    video.src = payload.fallback_url;
+    video.load();
+    const started = video.play();
+    if (started && typeof started.catch === 'function') started.catch(() => {});
+    setPreviewStatus(message || '已切换到兼容播放');
+}
+
+function resetPreviewPlayer() {
+    const player = previewPlayer;
+    previewPlayer = null;
+    if (player) {
+        try {
+            player.reset();
+        } catch {
+            // 已经销毁过就算了，这里只是清理
+        }
+    }
+    const video = byId('previewVideo');
+    if (!video) return;
+    try {
+        video.pause();
+    } catch {
+        // 还没开始播放
+    }
+    video.removeAttribute('src');
+    video.load();
+}
+
+function setPreviewStatus(message, isError = false) {
+    const status = byId('previewStatus');
+    if (!status) return;
+    status.textContent = message || '';
+    status.classList.toggle('error', Boolean(isError) && Boolean(message));
+}
+
+function renderPreviewError(message, needLogin = false) {
+    resetPreviewPlayer();
+    byId('previewVideo').hidden = true;
+    byId('previewLoginRow').hidden = !needLogin;
+    setPreviewStatus(message || '这个链接暂时播不了', true);
 }
 
 // 正在播到哪一行就高亮哪一行：读字幕稿时不用自己找位置。

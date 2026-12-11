@@ -99,10 +99,14 @@
                         <option value="subtitle">字幕文件</option>
                     </select>
                 </label>
-                <label id="urlField" class="field source-input-field">
-                    <span class="sr-only">视频链接</span>
+                <div id="urlField" class="field source-input-field url-field">
+                    <label class="sr-only" for="videoUrl">视频链接</label>
                     <input type="url" id="videoUrl" placeholder="粘贴 B 站或抖音视频链接，也支持分享文本">
-                </label>
+                    <!-- 链接里的视频可以直接在页面里看：不占正文、不偷偷联网，点它才解析 -->
+                    <button id="videoPlayBtn" class="url-play-btn" type="button" hidden title="在页面里播放该链接的视频" aria-label="在页面里播放该链接的视频">
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5.6 3.3v9.4c0 .5.54.8.96.54l7.1-4.7a.63.63 0 0 0 0-1.06l-7.1-4.7a.63.63 0 0 0-.96.52Z"/></svg>
+                    </button>
+                </div>
                 <label id="fileField" class="file-picker" hidden>
                     <input type="file" id="localFile" accept="video/*,audio/*">
                     <span id="filePickerLabel">选择媒体文件</span>
@@ -206,6 +210,27 @@
                 <div class="log-area" id="logArea" aria-live="polite">
                     <div class="log-entry">等待任务开始</div>
                 </div>
+            </div>
+        </section>
+
+        <!-- 链接预览：点输入框里的播放键，就在结果区这块位置直接播（不弹窗）。
+             关掉即销毁播放器；有任务结果时，结果区播放器会临时让位，避免两块视频同时出现 -->
+        <section id="previewSection" class="link-preview" aria-label="链接预览" hidden>
+            <div class="link-preview-head">
+                <span class="link-preview-title">链接预览</span>
+                <strong id="previewTitle" class="link-preview-name"></strong>
+                <span id="previewMeta" class="link-preview-meta"></span>
+                <span id="previewStatus" class="link-preview-status" role="status" aria-live="polite"></span>
+                <label id="previewPageField" class="link-preview-page" hidden>
+                    <span class="sr-only">分 P</span>
+                    <select id="previewPage"></select>
+                </label>
+                <button id="previewCloseBtn" class="result-media-toggle" type="button" title="收起预览（Esc）">关闭</button>
+            </div>
+            <video id="previewVideo" class="link-preview-video" controls playsinline preload="metadata"></video>
+            <div id="previewLoginRow" class="link-preview-login" hidden>
+                <span>播放要用 B 站登录态；登录后凭据会自动保存到本机，再点一次播放键就行。</span>
+                <button id="previewLoginBtn" class="button secondary" type="button">扫码登录导入</button>
             </div>
         </section>
 
@@ -559,6 +584,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261211-1"></script>
+<script src="script.js?v=20261211-3"></script>
 </body>
 </html>
