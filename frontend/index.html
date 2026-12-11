@@ -222,9 +222,27 @@
                     <span class="sr-only">分 P</span>
                     <select id="previewPage"></select>
                 </label>
+                <!-- 字幕栏默认展开：收起来只是右栏不占位，左边视频那栏宽度不动，尺寸不会跳 -->
+                <button id="previewSubtitleToggle" class="result-media-toggle is-on" type="button" aria-expanded="true" aria-controls="previewSubtitlePanel" title="展开 / 收起字幕栏">字幕</button>
                 <button id="previewCloseBtn" class="result-media-toggle" type="button" title="收起预览（Esc）">关闭</button>
             </div>
-            <video id="previewVideo" class="link-preview-video" controls playsinline preload="metadata"></video>
+            <!-- 左视频、右字幕：固定占比（默认 62%），中间那条隔断可拖。
+                 竖屏视频在左栏里居中、左右留黑边，但占比不跟着视频宽高比变 -->
+            <div class="link-preview-stage">
+                <div class="link-preview-media">
+                    <video id="previewVideo" class="link-preview-video" controls playsinline preload="metadata"></video>
+                </div>
+                <div id="previewSplitter" class="link-preview-splitter" role="separator" aria-orientation="vertical" aria-label="拖动调整视频与字幕的宽度" aria-valuemin="34" aria-valuemax="78" aria-valuenow="62" tabindex="0" title="拖动调节左右宽度；双击恢复 62%"></div>
+                <aside id="previewSubtitlePanel" class="link-preview-subtitles" aria-label="字幕">
+                    <div class="link-preview-subtitles-head">
+                        <span>字幕</span>
+                        <small id="previewSubtitleHint">转写完成后显示</small>
+                    </div>
+                    <div id="previewSubtitleList" class="link-preview-subtitles-body">
+                        <p class="preview-subtitle-empty">还没有字幕。开始转写后，带时间轴的字幕会显示在这里，点一行就能跳到视频对应位置。</p>
+                    </div>
+                </aside>
+            </div>
             <div id="previewLoginRow" class="link-preview-login" hidden>
                 <span>播放要用 B 站登录态；登录后凭据会自动保存到本机，再点一次播放键就行。</span>
                 <button id="previewLoginBtn" class="button secondary" type="button">扫码登录导入</button>
@@ -584,6 +602,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261211-8"></script>
+<script src="script.js?v=20261212-2"></script>
 </body>
 </html>

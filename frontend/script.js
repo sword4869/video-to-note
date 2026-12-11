@@ -137,6 +137,11 @@ const SUBTITLE_NAME_RE = /\.(srt|vtt)$/i;
 const RESULT_SPLIT_MIN = 26;
 const RESULT_SPLIT_MAX = 74;
 const RESULT_SPLIT_DEFAULT = 52;
+// 预览区分栏比例（左边视频占预览宽度的百分比）。这一栏不随视频宽高比变：
+// 竖屏就在左边居中留黑边，占比稳定，右栏字幕宽度也稳定。
+const PREVIEW_SPLIT_MIN = 34;
+const PREVIEW_SPLIT_MAX = 78;
+const PREVIEW_SPLIT_DEFAULT = 62;
 let currentMarkdown = '';
 let currentHtml = '';
 // 后端下发的下载名（含视频标题与 B 站分 P 名），空串时回退成时间戳名
@@ -302,6 +307,12 @@ function bindEvents() {
     // 链接输入框里的播放键：在结果区那块的预览区里播，不开弹窗
     bindListener('videoPlayBtn', 'click', openLinkPreview);
     bindListener('previewCloseBtn', 'click', () => closeLinkPreview());
+    // 字幕栏默认展开；收起只是右栏不占位，左边视频那栏的比例不动，尺寸不跳
+    bindListener('previewSubtitleToggle', 'click', () => {
+        const section = byId('previewSection');
+        if (!section) return;
+        setPreviewSubtitlesExpanded(section.classList.contains('is-subtitles-collapsed'));
+    });
     bindListener('previewLoginBtn', 'click', () => {
         closeLinkPreview();
         openSettingsModal('bili');
@@ -313,6 +324,7 @@ function bindEvents() {
     });
     updateVideoPlayButton();
     initResultSplitter();
+    initPreviewSplitter();
     setTaskIslandExpanded(false);
     bindListener('taskIslandToggle', 'click', () => setTaskIslandExpanded(!taskIslandExpanded));
     bindListener('recentTasksToggle', 'click', () => setRecentTasksOpen(!recentTasksOpen));
@@ -795,7 +807,7 @@ function defaultPrefs() {
             processing_mode: 'restart',
             output_mode: 'note'
         },
-        ui: { theme: 'system', mcp_hint_seen: false, result_split: 52 },
+        ui: { theme: 'system', mcp_hint_seen: false, result_split: 52, preview_split: 62 },
         update: { ignored_version: '' },
         // 最近提交成功 / 粘贴过的链接：浏览器的自动填充气泡宽度封顶（Chromium 456px）且单行省略，
         // 长 BV 链接永远看不全，这里自己存一份，给输入框画一条能看全的历史下拉。
@@ -985,6 +997,11 @@ function mergePrefs(stored) {
     if (stored.ui && Number.isFinite(Number(stored.ui.result_split))) {
         const ratio = Number(stored.ui.result_split);
         if (ratio >= RESULT_SPLIT_MIN && ratio <= RESULT_SPLIT_MAX) next.ui.result_split = ratio;
+    }
+    // 预览区分栏比例同理：越界的旧值不能把视频挤成一条缝
+    if (stored.ui && Number.isFinite(Number(stored.ui.preview_split))) {
+        const ratio = Number(stored.ui.preview_split);
+        if (ratio >= PREVIEW_SPLIT_MIN && ratio <= PREVIEW_SPLIT_MAX) next.ui.preview_split = ratio;
     }
     // 最近链接只认字符串：手改坏的值直接丢掉，别让渲染时抛错
     if (Array.isArray(stored.links)) {
@@ -4712,9 +4729,102 @@ function openLinkPreview() {
     }
     previewUrl = url;
     section.hidden = false;
+    // 每次打开预览都回到「字幕栏展开」：收起只是临时让出宽度，别把上一次的状态记住
+    setPreviewSubtitlesExpanded(true);
     syncPreviewLayout();
     section.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     resolvePreview(url, 0);
+}
+
+// 预览区分栏比例：默认 62%，中间那条隔断可拖，拖完记住。比例只是一个百分比，
+// 和视频宽高比无关——竖屏视频就在左栏里居中留黑边，右栏字幕宽度不跟着变。
+let previewSplitRatio = PREVIEW_SPLIT_DEFAULT;
+let previewSplitDragging = false;
+
+function applyPreviewSplit(ratio) {
+    const clamped = Math.min(
+        PREVIEW_SPLIT_MAX,
+        Math.max(PREVIEW_SPLIT_MIN, Number(ratio) || PREVIEW_SPLIT_DEFAULT)
+    );
+    previewSplitRatio = clamped;
+    const section = byId('previewSection');
+    if (section) section.style.setProperty('--preview-split', `${clamped}%`);
+    const splitter = byId('previewSplitter');
+    if (splitter) {
+        splitter.setAttribute('aria-valuenow', String(Math.round(clamped)));
+        splitter.setAttribute('aria-valuemin', String(PREVIEW_SPLIT_MIN));
+        splitter.setAttribute('aria-valuemax', String(PREVIEW_SPLIT_MAX));
+    }
+}
+
+function initPreviewSplitter() {
+    previewSplitRatio = Number(prefs.ui.preview_split) || PREVIEW_SPLIT_DEFAULT;
+    applyPreviewSplit(previewSplitRatio);
+    const splitter = byId('previewSplitter');
+    const section = byId('previewSection');
+    if (!splitter || !section) return;
+    const ratioFromPointer = (clientX) => {
+        const stage = section.querySelector('.link-preview-stage');
+        const rect = stage ? stage.getBoundingClientRect() : null;
+        if (!rect || !rect.width) return previewSplitRatio;
+        return ((clientX - rect.left) / rect.width) * 100;
+    };
+    const rememberSplit = () => {
+        prefs.ui.preview_split = Math.round(previewSplitRatio);
+        persistPrefs();
+    };
+
+    splitter.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        previewSplitDragging = true;
+        section.classList.add('is-resizing');
+        try {
+            splitter.setPointerCapture(event.pointerId);
+        } catch {
+            // 某些合成事件没有 pointerId，拖拽照样能用
+        }
+        applyPreviewSplit(ratioFromPointer(event.clientX));
+        event.preventDefault();
+    });
+    splitter.addEventListener('pointermove', (event) => {
+        if (!previewSplitDragging) return;
+        applyPreviewSplit(ratioFromPointer(event.clientX));
+    });
+    const endDrag = () => {
+        if (!previewSplitDragging) return;
+        previewSplitDragging = false;
+        section.classList.remove('is-resizing');
+        rememberSplit();
+    };
+    splitter.addEventListener('pointerup', endDrag);
+    splitter.addEventListener('pointercancel', endDrag);
+    splitter.addEventListener('dblclick', () => {
+        applyPreviewSplit(PREVIEW_SPLIT_DEFAULT);
+        rememberSplit();
+    });
+    splitter.addEventListener('keydown', (event) => {
+        const step = event.shiftKey ? 8 : 2;
+        let next = previewSplitRatio;
+        if (event.key === 'ArrowLeft') next -= step;
+        else if (event.key === 'ArrowRight') next += step;
+        else if (event.key === 'Home') next = PREVIEW_SPLIT_MIN;
+        else if (event.key === 'End') next = PREVIEW_SPLIT_MAX;
+        else return;
+        event.preventDefault();
+        applyPreviewSplit(next);
+        rememberSplit();
+    });
+}
+
+function setPreviewSubtitlesExpanded(expanded) {
+    const section = byId('previewSection');
+    const toggle = byId('previewSubtitleToggle');
+    if (!section) return;
+    section.classList.toggle('is-subtitles-collapsed', !expanded);
+    if (!toggle) return;
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.classList.toggle('is-on', expanded);
+    toggle.title = expanded ? '收起字幕栏（视频尺寸不变）' : '展开字幕栏（视频尺寸不变）';
 }
 
 // restoreFocus：用户自己点关闭 / Esc 时把焦点还给播放键；任务换了结果时静默收起。
@@ -4751,6 +4861,7 @@ async function resolvePreview(url, page) {
     byId('previewPageField').hidden = true;
     byId('previewTitle').textContent = 'B 站视频';
     byId('previewMeta').textContent = '';
+    setPreviewStageVisible(false);
     setPreviewStatus('正在解析视频…');
     const body = { video_url: url };
     if (page) body.page = page;
@@ -4787,6 +4898,7 @@ function mountPreview(payload) {
     byId('previewMeta').textContent = previewMetaText(payload);
     renderPreviewPages(payload);
     byId('previewVideo').hidden = false;
+    setPreviewStageVisible(true);
     setPreviewStatus('');
     startPreviewPlayback(payload);
 }
@@ -4912,7 +5024,14 @@ function renderPreviewError(message, needLogin = false) {
     resetPreviewPlayer();
     byId('previewVideo').hidden = true;
     byId('previewLoginRow').hidden = !needLogin;
+    setPreviewStageVisible(false);
     setPreviewStatus(message || '这个链接暂时播不了', true);
+}
+
+// 没画面时舞台（左视频 + 右字幕）整块收起，只留头部的状态文字，别撑出一屏空白
+function setPreviewStageVisible(visible) {
+    const section = byId('previewSection');
+    if (section) section.classList.toggle('is-empty', !visible);
 }
 
 // 正在播到哪一行就高亮哪一行：读字幕稿时不用自己找位置。

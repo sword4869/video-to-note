@@ -300,3 +300,33 @@ def test_link_history_is_rendered_by_the_page_not_the_browser() -> None:
     )
     assert ".url-history" in STYLE and "url-history-delete" in SCRIPT
     assert "data-history-delete" in SCRIPT and "data-history-index" in SCRIPT
+
+
+def test_link_preview_puts_subtitles_on_the_right_without_resizing_the_video() -> None:
+    """预览区是「左边视频、右边字幕栏」，分栏比例固定（默认 62%，可拖），字幕栏默认展开。
+
+    用户的原话是「展开在右边的字幕，视频尺寸也不变」。第一版按视频宽高比算左栏宽度，
+    竖屏视频（882×1920）只剩 17%，右栏字幕被撑到 82%，两个视频占比差得太远；
+    现在改成固定比例：竖屏在左栏里居中留黑边，开合字幕与换视频都不再改变分栏。
+    """
+    assert 'id="previewSubtitlePanel"' in PAGE, "预览右侧没有字幕栏"
+    assert 'id="previewSubtitleToggle"' in PAGE, "字幕栏没有开合开关"
+    assert 'id="previewSplitter"' in PAGE, "视频与字幕之间没有可拖的隔断"
+    section = PAGE.split('id="previewSection"', 1)[1].split("</section>", 1)[0]
+    assert "link-preview-stage" in section, "预览没有左右两栏的舞台"
+    assert "is-subtitles-collapsed" not in section, "字幕栏默认必须是展开的"
+    assert 'aria-expanded="true"' in section, "字幕开关的初始状态不是展开"
+    for name in ("applyPreviewSplit", "initPreviewSplitter", "setPreviewSubtitlesExpanded"):
+        assert f"function {name}(" in SCRIPT, f"缺少 {name}"
+    for name in ("PREVIEW_SPLIT_MIN", "PREVIEW_SPLIT_MAX", "PREVIEW_SPLIT_DEFAULT"):
+        assert name in SCRIPT, f"缺少常数 {name}"
+    # 分栏比例要记住：拖过之后再打开还是那个宽度
+    assert "prefs.ui.preview_split" in SCRIPT, "预览分栏比例没存进偏好"
+    # 收起字幕时左栏比例不变：视频尺寸不能因为开合字幕跟着跳
+    collapsed = STYLE.split(".link-preview.is-subtitles-collapsed .link-preview-stage {", 1)[1].split("}", 1)[0]
+    assert "var(--preview-split" in collapsed, "收起字幕时左栏比例被改掉了，视频会跟着变宽"
+    # 搬进结果区左栏后，右栏本来就是字幕/笔记：预览自带的字幕栏和隔断一起收起来
+    assert ".result-body.is-split > .link-preview .link-preview-splitter" in STYLE
+    assert ".result-body.is-split > .link-preview .link-preview-subtitles" in STYLE
+    # 没有画面时舞台整块收起，只留头部的状态文字，别撑出一屏空白
+    assert ".link-preview.is-empty .link-preview-stage" in STYLE

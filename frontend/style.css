@@ -988,6 +988,8 @@ input[type="checkbox"] {
 .result-media-hint { min-width: 0; flex: 1; color: var(--text-muted); font-size: 12px; }
 .result-media-toggle { flex: none; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-raised); color: var(--text-muted); font-size: 11px; cursor: pointer; }
 .result-media-toggle:hover { color: var(--text); }
+/* 预览头里的「字幕」开关：开着时描蓝边，一眼看出右栏不是没加载而是被收起了 */
+.result-media-toggle.is-on { border-color: var(--blue); color: var(--blue); }
 /* 链接任务还没解析播放器时的显式入口：不算视频，所以仍是单栏 */
 .result-media-load {
     flex: none;
@@ -1038,6 +1040,22 @@ input[type="checkbox"] {
     height: clamp(380px, 64vh, 760px);
     margin: 0;
 }
+/* 搬进结果区左栏后，右栏本来就是字幕/笔记：预览自带的字幕栏和隔断一起收起来，别再套一层 */
+.result-body.is-split > .link-preview .link-preview-stage {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: 0;
+}
+.result-body.is-split > .link-preview .link-preview-media {
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+}
+.result-body.is-split > .link-preview .link-preview-subtitles,
+.result-body.is-split > .link-preview .link-preview-splitter,
+.result-body.is-split > .link-preview #previewSubtitleToggle { display: none; }
 .result-body.is-split > .link-preview .link-preview-video {
     flex: 1 1 auto;
     width: 100%;
@@ -1138,7 +1156,6 @@ input[type="checkbox"] {
     /* 窄屏没有并排的空间：退回上下叠放，播放器继续吸顶 */
     .link-preview-head { flex-wrap: wrap; }
     .link-preview-status { flex-basis: 100%; text-align: left; }
-    .link-preview-video { max-height: 46vh; }
     .result-body.is-split { display: block; }
     .result-body.is-split > .result-media {
         display: block;
@@ -1284,8 +1301,110 @@ input[type="checkbox"] {
 .link-preview-status { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 12px; text-align: right; }
 .link-preview-status.error { color: var(--red); }
 .link-preview-page select { min-height: 28px; padding: 2px 8px; font-size: 12px; }
-.link-preview-video { display: block; width: 100%; max-height: min(64vh, 640px); margin: 0 auto; border-radius: 4px; background: #000; }
+/* 左视频、右字幕：占比固定（默认 62%，中间那条隔断可拖），不跟着视频宽高比变——
+   竖屏视频在左栏里居中、左右留黑边，但分栏稳定；收起字幕时右栏宽度归零、左栏比例不动，
+   所以开合字幕不会把画面缩掉。 */
+.link-preview-stage {
+    display: grid;
+    grid-template-columns: minmax(0, var(--preview-split, 62%)) 14px minmax(0, 1fr);
+    align-items: start;
+}
+.link-preview.is-subtitles-collapsed .link-preview-stage {
+    grid-template-columns: minmax(0, var(--preview-split, 62%)) 0 0;
+}
+.link-preview.is-subtitles-collapsed .link-preview-splitter,
+.link-preview.is-subtitles-collapsed .link-preview-subtitles { display: none; }
+.link-preview-media {
+    display: flex;
+    justify-content: center;
+    min-width: 0;
+    height: clamp(280px, 64vh, 640px);
+    overflow: hidden;
+    border-radius: 4px;
+    background: #000;
+}
+.link-preview-video { display: block; width: 100%; height: 100%; min-height: 0; background: #000; object-fit: contain; }
+/* 视频与字幕之间那条隔断：平时是一条细线，悬停/拖动时变蓝并露出抓手 */
+.link-preview-splitter {
+    position: relative;
+    align-self: stretch;
+    min-height: 120px;
+    cursor: col-resize;
+    touch-action: none;
+}
+.link-preview-splitter::before {
+    content: "";
+    position: absolute;
+    inset: 0 5px;
+    border-radius: 3px;
+    background: var(--border-strong);
+    transition: background-color 120ms ease;
+}
+.link-preview-splitter:hover::before,
+.link-preview-splitter:focus-visible::before,
+.link-preview.is-resizing .link-preview-splitter::before { background: var(--blue); }
+.link-preview-splitter::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 3px;
+    height: 24px;
+    transform: translate(-50%, -50%);
+    border-radius: 2px;
+    background: radial-gradient(circle at 50% 2px, var(--text-muted) 1.6px, transparent 1.7px) 0 0 / 3px 8px repeat-y;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.link-preview-splitter:hover::after,
+.link-preview-splitter:focus-visible::after,
+.link-preview.is-resizing .link-preview-splitter::after { opacity: 1; }
+.link-preview-splitter:focus-visible { outline: none; }
+.link-preview.is-resizing { user-select: none; }
 .link-preview-video[hidden] { display: none; }
+.link-preview-subtitles {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    height: clamp(280px, 64vh, 640px);
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface-raised);
+}
+.link-preview.is-subtitles-collapsed .link-preview-subtitles { display: none; }
+.link-preview-subtitles-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 700;
+}
+.link-preview-subtitles-head small { color: var(--text-muted); font-size: 11px; font-weight: 400; }
+.link-preview-subtitles-body { flex: 1 1 auto; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 10px; }
+/* 还没有字幕时在整块里居中，别贴在左上角像加载失败的空白 */
+.preview-subtitle-empty { margin: auto; max-width: 340px; color: var(--text-muted); font-size: 12px; line-height: 1.8; text-align: center; }
+/* 流还没解析出来 / 解析失败：没有画面可看时整块舞台先别占着一屏高，只留头部状态 */
+.link-preview.is-empty .link-preview-stage { display: none; }
+/* 窄屏并排放不下：视频在上、字幕栏在下，字幕栏限高，默认照样露面。
+   这一段必须排在基础规则之后——媒体查询本身不参与优先级，靠的是先后顺序。 */
+@media (max-width: 900px) {
+    .link-preview-stage,
+    .link-preview.is-subtitles-collapsed .link-preview-stage { display: block; gap: 0; }
+    .link-preview-media {
+        width: 100%;
+        height: auto;
+        max-width: 100%;
+        background: #000;
+    }
+    .link-preview-video { width: 100%; height: auto; max-height: 46vh; }
+    .link-preview-splitter { display: none; }
+    .link-preview-subtitles { height: clamp(140px, 24vh, 240px); margin-top: 10px; }
+}
 .link-preview-login { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; color: var(--text-muted); font-size: 12px; }
 .link-preview-login .button { min-height: 32px; padding: 5px 12px; font-size: 12px; }
 .asr-advice-card {
