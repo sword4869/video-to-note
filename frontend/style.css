@@ -500,12 +500,7 @@ input[type="checkbox"] {
 .button.is-loading .button-spinner { display: block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.workspace { width: 100%; min-width: 0; max-width: 1180px; margin: 0 auto; padding: 42px clamp(24px, 5vw, 68px) 80px; transition: max-width 200ms ease; }
-
-/* 分栏视图需要更宽：视频和字幕同时读，1180 会让两边都挤 */
-@media (min-width: 1200px) {
-    body.has-result-split .workspace { max-width: min(1560px, 95vw); }
-}
+.workspace { width: 100%; min-width: 0; max-width: none; margin: 0 auto; padding: 42px clamp(20px, 1.8vw, 32px) 80px; }
 
 .workspace-header {
     display: flex;
@@ -650,6 +645,8 @@ input[type="checkbox"] {
 .history-drawer .recent-task-list { max-height: none; border-top: 0; }
 .history-empty { margin: 0; padding: 20px 16px; color: var(--text-muted); font-size: 12px; }
 
+.source-main { min-width: 0; display: grid; gap: 12px; align-content: start; }
+.source-side { min-width: 0; }
 .source-controls { display: grid; grid-template-columns: 140px minmax(200px, 1fr) auto auto; gap: 10px; align-items: end; }
 .source-controls .field { margin: 0; }
 /* 链接输入框内圈的播放键：只有这个链接能在页面里播时才出现 */

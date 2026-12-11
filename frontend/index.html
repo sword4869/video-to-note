@@ -90,77 +90,83 @@
                 </div>
             </div>
 
-            <div class="source-controls">
-                <label class="field source-type-field">
-                    <span class="sr-only">来源类型</span>
-                    <select id="sourceType">
-                        <option value="url">视频链接</option>
-                        <option value="local">本地文件</option>
-                        <option value="subtitle">字幕文件</option>
-                    </select>
-                </label>
-                <div id="urlField" class="field source-input-field url-field">
-                    <label class="sr-only" for="videoUrl">视频链接</label>
-                    <input type="url" id="videoUrl" placeholder="粘贴 B 站或抖音视频链接，也支持分享文本">
-                    <!-- 链接里的视频可以直接在页面里看：不占正文、不偷偷联网，点它才解析 -->
-                    <button id="videoPlayBtn" class="url-play-btn" type="button" hidden title="在页面里播放该链接的视频" aria-label="在页面里播放该链接的视频">
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5.6 3.3v9.4c0 .5.54.8.96.54l7.1-4.7a.63.63 0 0 0 0-1.06l-7.1-4.7a.63.63 0 0 0-.96.52Z"/></svg>
-                    </button>
-                </div>
-                <label id="fileField" class="file-picker" hidden>
-                    <input type="file" id="localFile" accept="video/*,audio/*">
-                    <span id="filePickerLabel">选择媒体文件</span>
-                </label>
-                <button id="biliLibraryBtn" class="button secondary bili-library-button" type="button" title="从 B 站收藏夹或稍后再看里挑一个视频，选中即填入链接并预览">
-                    <span class="bili-library-mark" aria-hidden="true">B</span>
-                    <span>收藏夹</span>
-                </button>
-                <button id="submitBtn" class="button primary submit-button" type="button">
-                    <span class="button-spinner" aria-hidden="true"></span>
-                    <span class="btn-text">开始生成</span>
-                </button>
-            </div>
-            <div id="biliPagesPanel" class="bili-pages-panel" hidden>
-                <div class="bili-pages-head">
-                    <div class="bili-pages-titles">
-                        <strong id="biliPagesSummary"></strong>
-                        <small>默认不勾选，请勾出要转写的分 P（链接带 ?p=N 时已预勾那一个）</small>
+            <div class="source-layout">
+                <div class="source-main">
+                    <div class="source-controls">
+                        <label class="field source-type-field">
+                            <span class="sr-only">来源类型</span>
+                            <select id="sourceType">
+                                <option value="url">视频链接</option>
+                                <option value="local">本地文件</option>
+                                <option value="subtitle">字幕文件</option>
+                            </select>
+                        </label>
+                        <div id="urlField" class="field source-input-field url-field">
+                            <label class="sr-only" for="videoUrl">视频链接</label>
+                            <input type="url" id="videoUrl" placeholder="粘贴 B 站或抖音视频链接，也支持分享文本">
+                            <!-- 链接里的视频可以直接在页面里看：不占正文、不偷偷联网，点它才解析 -->
+                            <button id="videoPlayBtn" class="url-play-btn" type="button" hidden title="在页面里播放该链接的视频" aria-label="在页面里播放该链接的视频">
+                                <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5.6 3.3v9.4c0 .5.54.8.96.54l7.1-4.7a.63.63 0 0 0 0-1.06l-7.1-4.7a.63.63 0 0 0-.96.52Z"/></svg>
+                            </button>
+                        </div>
+                        <label id="fileField" class="file-picker" hidden>
+                            <input type="file" id="localFile" accept="video/*,audio/*">
+                            <span id="filePickerLabel">选择媒体文件</span>
+                        </label>
+                        <button id="biliLibraryBtn" class="button secondary bili-library-button" type="button" title="从 B 站收藏夹或稍后再看里挑一个视频，选中即填入链接并预览">
+                            <span class="bili-library-mark" aria-hidden="true">B</span>
+                            <span>收藏夹</span>
+                        </button>
+                        <button id="submitBtn" class="button primary submit-button" type="button">
+                            <span class="button-spinner" aria-hidden="true"></span>
+                            <span class="btn-text">开始生成</span>
+                        </button>
                     </div>
-                    <div class="bili-pages-actions">
-                        <button id="biliPagesAllBtn" class="button ghost compact-button" type="button">全选</button>
-                        <button id="biliPagesNoneBtn" class="button ghost compact-button" type="button">全不选</button>
-                        <button id="biliPagesInvertBtn" class="button ghost compact-button" type="button">反选</button>
+                    <div id="biliPagesPanel" class="bili-pages-panel" hidden>
+                        <div class="bili-pages-head">
+                            <div class="bili-pages-titles">
+                                <strong id="biliPagesSummary"></strong>
+                                <small>默认不勾选，请勾出要转写的分 P（链接带 ?p=N 时已预勾那一个）</small>
+                            </div>
+                            <div class="bili-pages-actions">
+                                <button id="biliPagesAllBtn" class="button ghost compact-button" type="button">全选</button>
+                                <button id="biliPagesNoneBtn" class="button ghost compact-button" type="button">全不选</button>
+                                <button id="biliPagesInvertBtn" class="button ghost compact-button" type="button">反选</button>
+                            </div>
+                        </div>
+                        <div id="biliPagesList" class="bili-pages-list" role="group" aria-label="勾选要转写的分 P"></div>
+                    </div>
+                    <p id="outputModeHint" class="output-mode-hint" hidden></p>
+                    <div id="biliHint" class="hint-bar" hidden>
+                        <div class="hint-text">
+                            <strong id="biliHintTitle">检测到 B 站链接</strong>
+                            <span id="biliHintDesc">填写访问凭据可优先使用 AI 字幕，无需等待本地转写。</span>
+                        </div>
+                        <div class="hint-actions" id="biliHintActions">
+                            <button id="biliHintScanBtn" class="button secondary" type="button">扫码登录导入</button>
+                            <button id="biliHintManualBtn" class="button ghost" type="button">去填写</button>
+                            <button id="douyinLoginBtn" class="button secondary" type="button" hidden>打开抖音浏览器</button>
+                            <span id="douyinLoginStatus" class="bili-login-status"></span>
+                            <button id="biliHintDismissBtn" class="hint-dismiss" type="button" title="忽略，本次会话不再提醒">✕</button>
+                        </div>
+                    </div>
+                    <div id="mcpHint" class="hint-bar info" hidden>
+                        <div class="hint-text">
+                            <strong>想让 AI 客户端直接帮你转视频？</strong>
+                            <span>点右上角「设置」→「让 agent 接入（MCP）」里就是本机地址，点一下即可复制，WorkBuddy / Cherry Studio / Codex 粘贴就能用。</span>
+                        </div>
+                        <div class="hint-actions">
+                            <button id="mcpHintGoBtn" class="button ghost" type="button">看地址</button>
+                            <button id="mcpHintDismissBtn" class="hint-dismiss" type="button" title="不再提醒">✕</button>
+                        </div>
                     </div>
                 </div>
-                <div id="biliPagesList" class="bili-pages-list" role="group" aria-label="勾选要转写的分 P"></div>
-            </div>
-            <p id="outputModeHint" class="output-mode-hint" hidden></p>
-            <div id="biliHint" class="hint-bar" hidden>
-                <div class="hint-text">
-                    <strong id="biliHintTitle">检测到 B 站链接</strong>
-                    <span id="biliHintDesc">填写访问凭据可优先使用 AI 字幕，无需等待本地转写。</span>
-                </div>
-                <div class="hint-actions" id="biliHintActions">
-                    <button id="biliHintScanBtn" class="button secondary" type="button">扫码登录导入</button>
-                    <button id="biliHintManualBtn" class="button ghost" type="button">去填写</button>
-                    <button id="douyinLoginBtn" class="button secondary" type="button" hidden>打开抖音浏览器</button>
-                    <span id="douyinLoginStatus" class="bili-login-status"></span>
-                    <button id="biliHintDismissBtn" class="hint-dismiss" type="button" title="忽略，本次会话不再提醒">✕</button>
-                </div>
-            </div>
-            <div id="mcpHint" class="hint-bar info" hidden>
-                <div class="hint-text">
-                    <strong>想让 AI 客户端直接帮你转视频？</strong>
-                    <span>点右上角「设置」→「让 agent 接入（MCP）」里就是本机地址，点一下即可复制，WorkBuddy / Cherry Studio / Codex 粘贴就能用。</span>
-                </div>
-                <div class="hint-actions">
-                    <button id="mcpHintGoBtn" class="button ghost" type="button">看地址</button>
-                    <button id="mcpHintDismissBtn" class="hint-dismiss" type="button" title="不再提醒">✕</button>
-                </div>
-            </div>
-            <div class="source-meta">
-                <span id="fileInfo">支持 B 站/抖音等视频链接与最大 2 GB 的本地视频</span>
-                <span>处理在本机后端完成</span>
+                <aside class="source-side">
+                    <div class="source-meta">
+                        <span id="fileInfo">支持 B 站/抖音等视频链接与最大 2 GB 的本地视频</span>
+                        <span>处理在本机后端完成</span>
+                    </div>
+                </aside>
             </div>
         </section>
 
@@ -404,6 +410,8 @@
                         <div><strong>画面硬字幕（可选）</strong><small>勾选后读画面下方字幕；读不到会自动跳过</small></div>
                         <span class="pipeline-index fallback">3</span>
                         <div><strong>音频转写兜底</strong><small>无字幕或硬字幕不足时使用本地语音识别</small></div>
+                        <span class="pipeline-index fallback">4</span>
+                        <div><strong>大模型整理（笔记）</strong><small>把转录整理成带时间轴的笔记；只出字幕稿时这一步不调用大模型</small></div>
                     </div>
                     <label class="field">
                         <span>Whisper 模型</span>
@@ -442,6 +450,7 @@
                         <span>截图间隔（秒）</span>
                         <input type="number" id="screenshotInterval" value="30" min="5" max="300" step="5">
                     </label>
+
                 </section>
                 <section id="settingsPanelBili" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabBili" data-settings-panel="bili" hidden>
                     <p class="section-note">仅在公开访问受限时填写。扫码导入的凭据会自动加密存进本机，下次打开直接能用；手填的那份只在这次页面里有效。</p>
