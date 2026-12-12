@@ -719,7 +719,7 @@ async function openRecentTask(taskId) {
         toggleSourceType();
         updateVideoPlayButton();
         updateProgress(task.progress || 0);
-        updateStep(task.step || 0);
+        updateStep(task.step || 0, task.step_name);
         setTranscriptTaskView(task.output === 'transcript');
         renderTaskAdvisory(task.advisory);
         if (Array.isArray(task.logs)) updateLogs(task.logs);
@@ -3341,7 +3341,7 @@ async function pollTask(taskId) {
         byId('networkState').classList.remove('network-warning');
 
         updateProgress(task.progress);
-        updateStep(task.step);
+        updateStep(task.step, task.step_name);
         renderTaskAdvisory(task.advisory);
         if (Array.isArray(task.logs) && task.logs.length) updateLogs(task.logs);
         maybeShowAsrModelAdvice(task);
@@ -3678,19 +3678,30 @@ function updateProgress(rawProgress) {
     progressBar.setAttribute('aria-valuenow', String(Math.round(progress)));
 }
 
-function updateStep(rawStep) {
+// stepName 是后端 set_progress 写入的「当前实际在做什么」：例如第 3 步既可能是
+// 「准备音频」也可能是「识别硬字幕」，只按 TASK_STEP_LABELS 显示会把 OCR 说成准备音频。
+// 有实际活动名时，灵动窗标题与当前步骤标签都跟着它走；没有就退回流水线固定标签。
+function updateStep(rawStep, rawStepName = '') {
     const activeStep = Number(rawStep) || 0;
+    const stepName = typeof rawStepName === 'string' ? rawStepName.trim() : '';
     document.querySelectorAll('.progress-steps .step').forEach((step, index) => {
         const number = index + 1;
+        const active = number === activeStep && activeStep <= 6;
         step.classList.toggle('completed', number < activeStep || activeStep > 6);
-        step.classList.toggle('active', number === activeStep);
+        step.classList.toggle('active', active);
+        const em = step.querySelector('em');
+        if (em) {
+            const text = active && stepName ? stepName : (TASK_STEP_LABELS[index] || '');
+            if (em.textContent !== text) em.textContent = text;
+        }
     });
     byId('progressArea').classList.toggle('llm-active', activeStep === 6 && isTaskActive);
     const label = byId('islandStepLabel');
     if (label) {
         if (activeStep > 6) label.textContent = '已全部完成';
-        else if (activeStep >= 1) label.textContent = TASK_STEP_LABELS[activeStep - 1];
-        else label.textContent = '等待开始';
+        else if (activeStep >= 1) {
+            label.textContent = stepName || TASK_STEP_LABELS[activeStep - 1];
+        } else label.textContent = '等待开始';
     }
 }
 

@@ -453,6 +453,28 @@ def test_live_transcript_streams_segments_while_transcribing() -> None:
     )
 
 
+def test_progress_island_labels_the_actual_activity() -> None:
+    """用户截图反馈：OCR 正在识别硬字幕，灵动窗却还写「准备音频」。
+
+    第 3 步既可能是准备音频，也可能是识别硬字幕；标题和当前步骤都要读任务里的
+    step_name，只有没有实际活动名时才退回流水线固定标签。
+    """
+    step = re.search(r"function updateStep\(.*?\n\}", SCRIPT, re.S)
+    assert step, "找不到 updateStep"
+    body = step.group(0)
+    assert "rawStepName" in body and "stepName" in body
+    assert "stepName || TASK_STEP_LABELS[activeStep - 1]" in body
+    assert "TASK_STEP_LABELS[index]" in body, "步骤条里的当前步骤没有跟着实际活动名"
+    poll = re.search(r"async function pollTask\(.*?\n\}", SCRIPT, re.S)
+    assert poll and "updateStep(task.step, task.step_name)" in poll.group(0), (
+        "轮询没有把 step_name 传给灵动窗"
+    )
+    recent = re.search(r"async function openRecentTask\(.*?\n\}", SCRIPT, re.S)
+    assert recent and "updateStep(task.step || 0, task.step_name)" in recent.group(0), (
+        "打开历史任务没有把 step_name 传给灵动窗"
+    )
+
+
 def test_link_history_is_rendered_by_the_page_not_the_browser() -> None:
     """浏览器的自动填充气泡不能改宽：Chromium 里封顶 456px 且单行省略，
     长 BV 链接永远只露前三十来个字符。输入框必须有自己的「最近链接」，
