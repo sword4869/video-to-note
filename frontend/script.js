@@ -590,8 +590,7 @@ function closeRecentTasksOnOutsideClick(event) {
 
 function closeOverlaysOnEscape(event) {
     if (event.key !== 'Escape') return;
-    const previewSection = byId('previewSection');
-    if (previewSection && !previewSection.hidden) {
+    if (previewHasContent()) {
         closeLinkPreview();
         return;
     }
@@ -3546,6 +3545,8 @@ function setTaskActive(active) {
     cancelButton.textContent = '取消任务';
     const island = byId('progressArea');
     if (island) island.classList.toggle('is-live', active);
+    // 跑任务时空舞台让位：页面上没有视频可看，别让那块占位跟着挤一屏
+    syncPreviewIdle();
 }
 
 function setSourceControlsDisabled(disabled) {
@@ -4106,14 +4107,15 @@ function unmountPreviewFromResult() {
     resultArea.parentNode.insertBefore(section, resultArea);
 }
 
-// 预览是否该进左栏只看「结果区在不在」；任务跑起来时结果区会先隐藏，
-// 预览就退回独立的一块，等结果落地再自动搬回左栏。
+// 预览是否该进左栏只看「结果区在不在 + 这块舞台有没有内容」：
+// 任务跑起来时结果区会先隐藏，预览退回独立的一块；等结果落地、而预览也正在播，再搬回左栏。
 function syncPreviewLayout() {
     const section = byId('previewSection');
     if (!section) return;
     const resultVisible = !byId('resultArea').hidden;
-    if (!section.hidden && resultVisible) mountPreviewIntoResult();
+    if (resultVisible && previewHasContent()) mountPreviewIntoResult();
     else unmountPreviewFromResult();
+    syncPreviewIdle();
     setResultLayout();
 }
 
@@ -4261,21 +4263,20 @@ function applyResultMedia(taskContext) {
     setResultLayout();
 }
 
-// 链接预览正占着屏幕时，结果区播放器先不露面：页面上只留一块视频。
-// 关掉预览时 closeLinkPreview 会按这个标记把它恢复出来。
+// 预览正占着屏幕时，结果区播放器先不露面：页面上只留一块视频。
+// 点「停止」时 closeLinkPreview 会按这个标记把它恢复出来。
 function yieldResultMediaToPreview() {
     const preview = byId('previewSection');
     const panel = byId('resultMediaPanel');
-    if (!preview || preview.hidden || !panel || panel.hidden) return;
+    if (!preview || !previewHasContent() || !panel || panel.hidden) return;
     panel.hidden = true;
     previewMediaWasVisible = true;
 }
 
 function jumpToTime(seconds) {
     if (!Number.isFinite(seconds)) return;
-    // 预览和任务视频不是同一条：点时间轴说明要看任务那条，先收起预览
-    const preview = byId('previewSection');
-    if (preview && !preview.hidden) closeLinkPreview({ restoreFocus: false });
+    // 预览和任务视频不是同一条：点时间轴说明要看任务那条，先停掉预览
+    if (previewHasContent()) closeLinkPreview({ restoreFocus: false });
     if (localMediaUsableForPlayback()) {
         seekResultVideo(seconds);
         return;
@@ -4445,16 +4446,34 @@ function mountResultBiliPlayer(payload) {
     setResultMediaStatus('B 站预览（点时间轴跳转）');
 }
 
-// ---- 链接预览弹窗：点输入框里的播放键才解析，关掉就销毁 ----
-// 和结果区播放器同一条后端链路（DASH 代理 + 本机登录态），但只活在这个弹窗里：
-// 不点播放键不发请求，关掉弹窗就 reset，正文里始终只有一个视频区域。
+// ---- 链接预览：一块常驻的「播放器 + 字幕」舞台 ----
+// 和结果区播放器同一条后端链路（DASH 代理 + 本机登录态），但只活在这块舞台里：
+// 不点播放键不发请求；没有视频时显示占位，点「停止」只 reset，舞台本身不消失。
 let previewToken = 0;
 let previewPlayer = null;
 let previewSession = null;
 let previewUrl = '';
+// 正在解析/初始化：这期间舞台要占着（显示「正在解析」），别被当成「没有内容」藏起来
+let previewPending = false;
+// 解析失败后舞台也要留着：错误信息就写在头部状态里，藏起来等于没提示
+let previewFailed = false;
 // 预览借用了结果区播放器的位置：打开预览时先把已经显示的结果区播放器让出来，
 // 关掉时按这个标记恢复，避免屏幕上同时出现两块视频。
 let previewMediaWasVisible = false;
+
+// 这块舞台有没有内容：已解析出流，或正在解析（后者是为了别在请求途中闪一下空态）
+function previewHasContent() {
+    return Boolean(previewSession) || previewPending;
+}
+
+// 舞台在「任务进行中 / 结果区已占屏」时又没有视频可播，就整块让位；
+// 其余时候（包括刚打开页面）它都常驻，播放器和字幕栏先摆好，有内容时原地填进去。
+function syncPreviewIdle() {
+    const section = byId('previewSection');
+    if (!section) return;
+    const busy = isTaskActive || !byId('resultArea').hidden;
+    section.classList.toggle('is-idle', busy && !previewHasContent() && !previewFailed);
+}
 
 // 播放键只在这个链接确实能播时才露出来：来源必须是链接，且是 B 站。
 function updateVideoPlayButton() {
@@ -4712,28 +4731,26 @@ function openLinkPreview() {
     }
     const section = byId('previewSection');
     if (!section) return;
-    // 已经开着就只换链接，不要重复记录「结果播放器原本是可见的」
-    if (section.hidden) {
-        previewMediaWasVisible = false;
-        const resultMedia = byId('resultMediaPanel');
-        if (resultMedia && !resultMedia.hidden) {
-            previewMediaWasVisible = true;
-            try {
-                byId('resultVideo').pause();
-            } catch {
-                // 还没开始播
-            }
-            resultMedia.hidden = true;
-            setResultLayout();
+    // 结果区播放器先让位：页面上只留这一块视频
+    const resultMedia = byId('resultMediaPanel');
+    if (resultMedia && !resultMedia.hidden) {
+        previewMediaWasVisible = true;
+        try {
+            byId('resultVideo').pause();
+        } catch {
+            // 还没开始播
         }
+        resultMedia.hidden = true;
+        setResultLayout();
     }
     previewUrl = url;
-    section.hidden = false;
-    // 每次打开预览都回到「字幕栏展开」：收起只是临时让出宽度，别把上一次的状态记住
+    // 每次播放都回到「字幕栏展开」：收起只是临时让出宽度，别把上一次的状态记住
     setPreviewSubtitlesExpanded(true);
-    syncPreviewLayout();
-    section.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     resolvePreview(url, 0);
+    // 解析中就算「有内容」：有结果时把舞台搬进左栏，别先藏一下再冒出来
+    syncPreviewLayout();
+    syncPreviewIdle();
+    section.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 // 预览区分栏比例：默认 62%，中间那条隔断可拖，拖完记住。比例只是一个百分比，
@@ -4827,17 +4844,25 @@ function setPreviewSubtitlesExpanded(expanded) {
     toggle.title = expanded ? '收起字幕栏（视频尺寸不变）' : '展开字幕栏（视频尺寸不变）';
 }
 
-// restoreFocus：用户自己点关闭 / Esc 时把焦点还给播放键；任务换了结果时静默收起。
+// restoreFocus：用户自己点「停止」/ Esc 时把焦点还给播放键；任务换了结果时静默停止。
+// 舞台本身不消失：清空后回到「还没有视频」的样子，播放器与字幕栏继续摆在那里。
 function closeLinkPreview({ restoreFocus = true } = {}) {
     previewToken += 1;
+    previewPending = false;
+    previewFailed = false;
+    setPreviewStageFlags();
     resetPreviewPlayer();
     previewSession = null;
-    const section = byId('previewSection');
-    if (section) section.hidden = true;
     unmountPreviewFromResult();
+    const section = byId('previewSection');
+    if (section) section.classList.remove('is-idle');
     byId('previewStatus').textContent = '';
+    byId('previewVideo').hidden = true;
     byId('previewLoginRow').hidden = true;
     byId('previewPageField').hidden = true;
+    byId('previewTitle').textContent = '';
+    byId('previewMeta').textContent = '';
+    setPreviewStageVisible(false);
     if (previewMediaWasVisible) {
         previewMediaWasVisible = false;
         const resultMedia = byId('resultMediaPanel');
@@ -4846,6 +4871,7 @@ function closeLinkPreview({ restoreFocus = true } = {}) {
             setResultLayout();
         }
     }
+    syncPreviewIdle();
     if (restoreFocus) {
         const button = byId('videoPlayBtn');
         if (button && !button.hidden) button.focus();
@@ -4854,7 +4880,10 @@ function closeLinkPreview({ restoreFocus = true } = {}) {
 
 async function resolvePreview(url, page) {
     const token = ++previewToken;
+    previewPending = true;
+    previewFailed = false;
     previewSession = null;
+    setPreviewStageFlags({ busy: true });
     resetPreviewPlayer();
     byId('previewVideo').hidden = true;
     byId('previewLoginRow').hidden = true;
@@ -4862,6 +4891,7 @@ async function resolvePreview(url, page) {
     byId('previewTitle').textContent = 'B 站视频';
     byId('previewMeta').textContent = '';
     setPreviewStageVisible(false);
+    syncPreviewIdle();
     setPreviewStatus('正在解析视频…');
     const body = { video_url: url };
     if (page) body.page = page;
@@ -4893,12 +4923,16 @@ function mountPreview(payload) {
         renderPreviewError('后端没有返回可播放的流');
         return;
     }
+    previewPending = false;
+    previewFailed = false;
     previewSession = payload;
+    setPreviewStageFlags();
     byId('previewTitle').textContent = payload.title || 'B 站视频';
     byId('previewMeta').textContent = previewMetaText(payload);
     renderPreviewPages(payload);
     byId('previewVideo').hidden = false;
     setPreviewStageVisible(true);
+    syncPreviewIdle();
     setPreviewStatus('');
     startPreviewPlayback(payload);
 }
@@ -5021,17 +5055,29 @@ function setPreviewStatus(message, isError = false) {
 }
 
 function renderPreviewError(message, needLogin = false) {
+    previewPending = false;
+    previewFailed = true;
+    setPreviewStageFlags({ failed: true });
     resetPreviewPlayer();
     byId('previewVideo').hidden = true;
     byId('previewLoginRow').hidden = !needLogin;
     setPreviewStageVisible(false);
+    syncPreviewIdle();
     setPreviewStatus(message || '这个链接暂时播不了', true);
 }
 
-// 没画面时舞台（左视频 + 右字幕）整块收起，只留头部的状态文字，别撑出一屏空白
+// 有画面就显示 video、收起占位；没画面反过来。舞台本身始终在（除非 is-idle 让位）
 function setPreviewStageVisible(visible) {
     const section = byId('previewSection');
     if (section) section.classList.toggle('is-empty', !visible);
+}
+
+// 解析中 / 解析失败时「停止」也要留着：卡住的请求能取消，失败后也能收回舞台
+function setPreviewStageFlags({ busy = false, failed = false } = {}) {
+    const section = byId('previewSection');
+    if (!section) return;
+    section.classList.toggle('is-busy', Boolean(busy));
+    section.classList.toggle('is-error', Boolean(failed));
 }
 
 // 正在播到哪一行就高亮哪一行：读字幕稿时不用自己找位置。

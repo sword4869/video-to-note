@@ -210,9 +210,10 @@
             </div>
         </section>
 
-        <!-- 链接预览：点输入框里的播放键，就在结果区这块位置直接播（不弹窗）。
-             关掉即销毁播放器；有任务结果时，结果区播放器会临时让位，避免两块视频同时出现 -->
-        <section id="previewSection" class="link-preview" aria-label="链接预览" hidden>
+        <!-- 链接预览：一块常驻的「播放器 + 字幕」舞台，第一次打开页面就在，没内容时显示占位。
+             点输入框里的播放键，视频直接在这块里播（不弹窗）；有任务结果时结果区播放器让位，
+             结果落地后整块搬进结果区左栏，避免两块视频同时出现 -->
+        <section id="previewSection" class="link-preview is-empty" aria-label="链接预览">
             <div class="link-preview-head">
                 <span class="link-preview-title">链接预览</span>
                 <strong id="previewTitle" class="link-preview-name"></strong>
@@ -224,13 +225,21 @@
                 </label>
                 <!-- 字幕栏默认展开：收起来只是右栏不占位，左边视频那栏宽度不动，尺寸不会跳 -->
                 <button id="previewSubtitleToggle" class="result-media-toggle is-on" type="button" aria-expanded="true" aria-controls="previewSubtitlePanel" title="展开 / 收起字幕栏">字幕</button>
-                <button id="previewCloseBtn" class="result-media-toggle" type="button" title="收起预览（Esc）">关闭</button>
+                <button id="previewCloseBtn" class="result-media-toggle" type="button" title="停止播放（Esc）">停止</button>
             </div>
             <!-- 左视频、右字幕：固定占比（默认 62%），中间那条隔断可拖。
                  竖屏视频在左栏里居中、左右留黑边，但占比不跟着视频宽高比变 -->
             <div class="link-preview-stage">
                 <div class="link-preview-media">
-                    <video id="previewVideo" class="link-preview-video" controls playsinline preload="metadata"></video>
+                    <video id="previewVideo" class="link-preview-video" controls playsinline preload="metadata" hidden></video>
+                    <!-- 还没有视频时这里不是一块纯黑：把「怎么用」写在画面位置，布局也不会跳 -->
+                    <div id="previewEmpty" class="link-preview-empty">
+                        <span class="link-preview-empty-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M9.4 7.1v9.8c0 .55.6.88 1.07.6l7.9-4.9a.7.7 0 0 0 0-1.2l-7.9-4.9a.7.7 0 0 0-1.07.6Z"/></svg>
+                        </span>
+                        <strong>视频会在这里播放</strong>
+                        <span>粘贴 B 站链接，点输入框右侧的播放键</span>
+                    </div>
                 </div>
                 <div id="previewSplitter" class="link-preview-splitter" role="separator" aria-orientation="vertical" aria-label="拖动调整视频与字幕的宽度" aria-valuemin="34" aria-valuemax="78" aria-valuenow="62" tabindex="0" title="拖动调节左右宽度；双击恢复 62%"></div>
                 <aside id="previewSubtitlePanel" class="link-preview-subtitles" aria-label="字幕">
@@ -602,6 +611,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261212-2"></script>
+<script src="script.js?v=20261212-6"></script>
 </body>
 </html>

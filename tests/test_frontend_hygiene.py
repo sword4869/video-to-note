@@ -243,11 +243,12 @@ def test_builtin_provider_defaults_agree_between_front_and_back() -> None:
 
 
 def test_link_play_button_previews_in_the_result_slot() -> None:
-    """输入框右侧的播放键只在结果区那块位置开预览：关掉即销毁，不开第二个播放器。
+    """输入框右侧的播放键只在结果区那块位置开预览：停止即销毁播放器，不开第二个。
 
     1.4.8 之前首页那块「网页预览」常驻在输入区，结果页再出现一个跟随播放，
     同一个视频在页面上出现两次（用户截图指出过）。现在播放器只有结果区这一处，
-    想看链接就先点这个键，在结果区的预览块里看；有任务结果时结果区播放器让位。
+    想播链接就点这个键；有任务结果时结果区播放器让位，结果落地后预览搬进左栏。
+    舞台本身常驻（没视频时是占位），这里钉的是「只有一块视频」的那条链路。
     """
     assert 'id="videoPlayBtn"' in PAGE, "链接输入框里没有播放键"
     assert 'id="previewSection"' in PAGE, "播放键没有对应的预览块"
@@ -328,5 +329,33 @@ def test_link_preview_puts_subtitles_on_the_right_without_resizing_the_video() -
     # 搬进结果区左栏后，右栏本来就是字幕/笔记：预览自带的字幕栏和隔断一起收起来
     assert ".result-body.is-split > .link-preview .link-preview-splitter" in STYLE
     assert ".result-body.is-split > .link-preview .link-preview-subtitles" in STYLE
-    # 没有画面时舞台整块收起，只留头部的状态文字，别撑出一屏空白
-    assert ".link-preview.is-empty .link-preview-stage" in STYLE
+    # 没有画面时舞台不消失，只是把视频换成占位；「停止」没东西可停就先不露
+    # （解析中能取消、解析失败能收回舞台，这两种要留着）
+    assert '.link-preview.is-empty:not(.is-busy):not(.is-error) #previewCloseBtn { display: none; }' in STYLE
+
+
+def test_link_preview_stage_is_there_before_any_video_is_played() -> None:
+    """预览舞台一开始就在：视频没加载时显示用法提示，字幕栏也照常摆着。
+
+    用户的原话是「视频播放器控件和字幕栏控件一开始就展示，即使没有内容」——
+    布局不跳，链接解析出来直接把画面填进同一个位置。只有任务在跑、或结果区已经
+    占着屏幕，而这里又没有视频时，这块占位才让位（is-idle），否则页面上会多出
+    一整块空舞台。
+    """
+    opening = re.search(r'<section id="previewSection"[^>]*>', PAGE)
+    assert opening, "页面里没有预览舞台"
+    assert "hidden" not in opening.group(0), "预览块初始就是隐藏的，控件没露出来"
+    assert "is-empty" in opening.group(0), "初始 HTML 没标出「还没有视频」"
+    section = PAGE.split('id="previewSection"', 1)[1].split("</section>", 1)[0]
+    assert 'id="previewEmpty"' in section, "没有视频时缺占位提示"
+    assert 'id="previewVideo"' in section and "hidden" in section.split('id="previewVideo"', 1)[1].split(">", 1)[0]
+    assert 'id="previewSubtitlePanel"' in section, "字幕栏没跟着一起露出来"
+    for name in ("previewHasContent", "syncPreviewIdle", "setPreviewStageFlags"):
+        assert f"function {name}(" in SCRIPT, f"缺少 {name}"
+    close = SCRIPT.split("function closeLinkPreview(", 1)[1].split("\n}\n", 1)[0]
+    assert "section.hidden = true" not in close, "点停止把整块舞台藏了，控件应该留着"
+    # 空舞台只在「任务在跑 / 结果区已占屏」时让位
+    assert ".link-preview.is-idle { display: none; }" in STYLE
+    assert "isTaskActive || !byId('resultArea').hidden" in SCRIPT
+    # Esc / 点时间轴只停正在播的那条，不能把空的舞台也关掉
+    assert "if (previewHasContent()) closeLinkPreview" in SCRIPT

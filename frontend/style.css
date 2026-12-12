@@ -1388,8 +1388,43 @@ input[type="checkbox"] {
 .link-preview-subtitles-body { flex: 1 1 auto; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 10px; }
 /* 还没有字幕时在整块里居中，别贴在左上角像加载失败的空白 */
 .preview-subtitle-empty { margin: auto; max-width: 340px; color: var(--text-muted); font-size: 12px; line-height: 1.8; text-align: center; }
-/* 流还没解析出来 / 解析失败：没有画面可看时整块舞台先别占着一屏高，只留头部状态 */
-.link-preview.is-empty .link-preview-stage { display: none; }
+/* 还没有视频：播放器位置显示用法提示，整块布局不跳；「停止」没有可停的就先不露 */
+.link-preview.is-empty .link-preview-media {
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+}
+.link-preview.is-empty .link-preview-video { display: none; }
+/* 「停止」在空态不露；但解析中（能取消）和解析失败（能收回舞台、恢复结果区播放器）要留着 */
+.link-preview.is-empty:not(.is-busy):not(.is-error) #previewCloseBtn { display: none; }
+.link-preview:not(.is-empty) .link-preview-empty { display: none; }
+.link-preview-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 100%;
+    height: 100%;
+    padding: 20px;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.7;
+    text-align: center;
+}
+.link-preview-empty strong { color: var(--text-soft); font-size: 13px; font-weight: 600; }
+.link-preview-empty-icon {
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 46px;
+    margin-bottom: 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 50%;
+    background: var(--surface-raised);
+    color: var(--text-soft);
+}
+/* 任务在跑、或结果区已经占着屏幕，而这里又没有视频：占位就别再挤一屏了 */
+.link-preview.is-idle { display: none; }
 /* 窄屏并排放不下：视频在上、字幕栏在下，字幕栏限高，默认照样露面。
    这一段必须排在基础规则之后——媒体查询本身不参与优先级，靠的是先后顺序。 */
 @media (max-width: 900px) {
