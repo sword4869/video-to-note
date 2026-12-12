@@ -5,6 +5,7 @@ OCR 引擎本身用假实现替换：真实模型在 CI 上跑会引入 1–2 �
 """
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import numpy as np
@@ -57,6 +58,17 @@ def test_merge_samples_splits_short_repeated_words() -> None:
     # 「好」和「好的」算同一句；「好」和「谢谢」不能合并
     merged = merge_samples([FrameSample(0.0, "好"), FrameSample(2.0, "谢谢")])
     assert [segment.text for segment in merged] == ["好", "谢谢"]
+
+
+def test_sample_interval_favors_fine_sampling_for_short_videos() -> None:
+    """硬字幕一句可能只挂半秒：短视频 0.5 秒一帧，长视频用帧数预算放宽到最多 2 秒。"""
+    assert hardsub.sample_interval_for(188) == 0.5
+    assert hardsub.sample_interval_for(600) == 0.5
+    assert hardsub.sample_interval_for(1200) == 1.0
+    assert hardsub.sample_interval_for(2400) == 2.0
+    # 超长视频不再继续变粗，维持旧的 2 秒上限
+    assert hardsub.sample_interval_for(10800) == 2.0
+    assert hardsub.sample_interval_for(0) == hardsub.DEFAULT_INTERVAL_SECONDS
 
 
 def test_evaluate_rejects_sparse_results() -> None:
@@ -181,7 +193,7 @@ async def test_pipeline_uses_hardsub_instead_of_asr(
         async def cleanup(value):
             return None
 
-    def fake_recognize(video_path, should_abort=None, progress=None, segment_callback=None, use_cuda=False):
+    def fake_recognize(video_path, should_abort=None, progress=None, segment_callback=None, interval=None, use_cuda=False):
         return hardsub.HardSubResult(
             segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
             sampled_frames=60,
@@ -225,6 +237,133 @@ async def test_pipeline_uses_hardsub_instead_of_asr(
 
 
 @pytest.mark.asyncio
+async def test_hardsub_uses_fine_sampling_for_short_videos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """3 分钟的短视频必须走 0.5 秒采样：2 秒一帧会整句漏掉只挂半秒的字幕。"""
+    task_id = "fine-sample"
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"video")
+    task = main.new_task(status="running", task_id=task_id)
+    main.tasks[task_id] = task
+    seen: dict[str, float] = {}
+
+    def fake_recognize(
+        video_path,
+        should_abort=None,
+        progress=None,
+        segment_callback=None,
+        interval=None,
+        use_cuda=False,
+    ):
+        seen["interval"] = interval
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
+            sampled_frames=10,
+            text_frames=10,
+            duration=20,
+            accepted=True,
+            metrics={"characters": 9},
+            device="cpu",
+        )
+
+    monkeypatch.setattr(main.hardsub, "recognize_video", fake_recognize)
+
+    await main.run_hardsub_ocr(
+        task, task_id, True, str(media), "", None, lambda: False, [], duration=188
+    )
+
+    assert seen["interval"] == 0.5
+    assert any("每 0.5 秒一帧" in log for log in task["logs"])
+
+
+@pytest.mark.asyncio
+async def test_hardsub_probes_local_duration_when_metadata_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本地文件 get_video_info 的 duration=0；OCR 要自己探容器时长，否则退回 2 秒丢短字幕。"""
+    task_id = "probe-duration"
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"video")
+    task = main.new_task(status="running", task_id=task_id)
+    main.tasks[task_id] = task
+    seen: dict[str, float] = {}
+
+    monkeypatch.setattr(main.hardsub, "probe_duration", lambda path: 188.0)
+
+    def fake_recognize(
+        video_path,
+        should_abort=None,
+        progress=None,
+        segment_callback=None,
+        interval=None,
+        use_cuda=False,
+    ):
+        seen["interval"] = interval
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
+            sampled_frames=10,
+            text_frames=10,
+            duration=20,
+            accepted=True,
+            metrics={"characters": 9},
+            device="cpu",
+        )
+
+    monkeypatch.setattr(main.hardsub, "recognize_video", fake_recognize)
+
+    await main.run_hardsub_ocr(
+        task, task_id, True, str(media), "", None, lambda: False, [], duration=0
+    )
+
+    assert seen["interval"] == 0.5
+    assert any("预计约 376 帧" in log for log in task["logs"])
+
+
+@pytest.mark.asyncio
+async def test_hardsub_progress_log_is_throttled_for_fine_sampling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.5 秒采样时不能每帧写一条「已扫到」：日志和落盘都按约 2 秒一次。"""
+    task_id = "throttled-progress"
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"video")
+    task = main.new_task(status="running", task_id=task_id)
+    main.tasks[task_id] = task
+
+    def fake_recognize(
+        video_path,
+        should_abort=None,
+        progress=None,
+        segment_callback=None,
+        interval=None,
+        use_cuda=False,
+    ):
+        for step in range(20):  # 0.5 秒一帧，共 10 秒
+            progress(step * 0.5, 0.0)
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
+            sampled_frames=20,
+            text_frames=20,
+            duration=10,
+            accepted=True,
+            metrics={"characters": 9},
+            device="cpu",
+        )
+
+    monkeypatch.setattr(main.hardsub, "recognize_video", fake_recognize)
+
+    await main.run_hardsub_ocr(
+        task, task_id, True, str(media), "", None, lambda: False, [], duration=188
+    )
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    scanned = [log for log in task["logs"] if "已扫到" in log]
+    assert 1 <= len(scanned) <= 7, scanned
+
+
+@pytest.mark.asyncio
 async def test_pipeline_falls_back_to_asr_when_hardsub_is_sparse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -250,7 +389,7 @@ async def test_pipeline_falls_back_to_asr_when_hardsub_is_sparse(
         async def cleanup(value):
             return None
 
-    def sparse_recognize(video_path, should_abort=None, progress=None, segment_callback=None, use_cuda=False):
+    def sparse_recognize(video_path, should_abort=None, progress=None, segment_callback=None, interval=None, use_cuda=False):
         return hardsub.HardSubResult(
             segments=[],
             sampled_frames=60,
@@ -356,7 +495,7 @@ async def test_hardsub_online_preview_notes_reach_the_task_log(
         async def cleanup(value):
             return None
 
-    def fake_recognize(video_path, should_abort=None, progress=None, segment_callback=None, use_cuda=False):
+    def fake_recognize(video_path, should_abort=None, progress=None, segment_callback=None, interval=None, use_cuda=False):
         return hardsub.HardSubResult(
             segments=[TranscriptSegment(0, 120, "画面里的硬字幕内容" * 10)],
             sampled_frames=60,
@@ -399,7 +538,7 @@ async def test_hardsub_gpu_request_falls_back_to_cpu_with_a_log(
     main.tasks[task_id] = task
     monkeypatch.setattr(main.ocr, "cuda_available", lambda: False)
 
-    def fake_recognize(video_path, should_abort=None, progress=None, segment_callback=None, use_cuda=False):
+    def fake_recognize(video_path, should_abort=None, progress=None, segment_callback=None, interval=None, use_cuda=False):
         assert use_cuda is False
         return hardsub.HardSubResult(
             segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],
@@ -442,7 +581,7 @@ async def test_hardsub_gpu_request_is_passed_through_when_available(
     monkeypatch.setattr(main.ocr, "cuda_available", lambda: True)
     seen: dict[str, bool] = {}
 
-    def fake_recognize(video_path, should_abort=None, progress=None, segment_callback=None, use_cuda=False):
+    def fake_recognize(video_path, should_abort=None, progress=None, segment_callback=None, interval=None, use_cuda=False):
         seen["use_cuda"] = use_cuda
         return hardsub.HardSubResult(
             segments=[TranscriptSegment(0, 2, "画面里的硬字幕内容")],

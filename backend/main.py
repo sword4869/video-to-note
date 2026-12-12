@@ -2789,8 +2789,12 @@ async def run_hardsub_ocr(
     notes: list[str] | None,
     use_gpu: bool = False,
     note_fallback: Callable[[], None] | None = None,
+    duration: float = 0.0,
 ) -> dict[str, Any] | None:
     """硬字幕直读：抽帧 → 裁字幕带 → OCR。读够了返回 transcript_result，否则 None。
+
+    duration 用来选采样密度：硬字幕一句可能只挂半秒，固定 2 秒采样会整句漏掉；
+    hardsub.sample_interval_for 会按视频长短在 0.5–2 秒之间取一个总帧数可控的值。
 
     note_fallback 由 process_video_task 传入：预览视频走下放接口时会在 ``notes``
     里留下说明，主流程负责把它们写进任务日志（这个助手是模块级函数，看不见那里的
@@ -2822,9 +2826,36 @@ async def run_hardsub_ocr(
             "（需要 onnxruntime-gpu + CUDA 12/cuDNN 9），画面 OCR 使用 CPU 继续"
         )
 
+    effective_duration = duration
+    if effective_duration <= 0:
+        # 本地文件的上游元数据没有时长：开一次容器自己探，别让短视频退回 2 秒采样
+        effective_duration = await asyncio.to_thread(
+            hardsub.probe_duration, video_path
+        )
+    interval = hardsub.sample_interval_for(effective_duration)
+    expected_frames = (
+        round(effective_duration / interval) if effective_duration > 0 else 0
+    )
+    task["logs"].append(
+        f"硬字幕采样：每 {interval:g} 秒一帧"
+        + (f"，预计约 {expected_frames} 帧" if expected_frames else "")
+        + "；短视频细扫以少漏短字幕，长视频按总帧数放宽"
+    )
+
     loop = asyncio.get_running_loop()
+    last_report = {"position": -1.0, "at": 0.0}
 
     def report(position: float, _total: float) -> None:
+        # 0.5 秒一帧时不能每帧都写日志并落盘；位置或墙钟走满 2 秒再报一次
+        now = time.monotonic()
+        if (
+            last_report["position"] >= 0
+            and position - last_report["position"] < 2.0
+            and now - last_report["at"] < 2.0
+        ):
+            return
+        last_report["position"] = position
+        last_report["at"] = now
         loop.call_soon_threadsafe(
             set_progress,
             task,
@@ -2840,6 +2871,7 @@ async def run_hardsub_ocr(
         result = await asyncio.to_thread(
             hardsub.recognize_video,
             video_path,
+            interval=interval,
             should_abort=should_abort,
             progress=report,
             segment_callback=segment_callback,
@@ -3018,6 +3050,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                 fallback_notes,
                 request.use_gpu,
                 note_api_fallback,
+                duration=float(info.get("duration") or 0),
             )
 
         raise_if_cancel_requested(task)

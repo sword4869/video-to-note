@@ -5,8 +5,9 @@
 
 设计取舍：
 
-- **采样而不是逐帧**：硬字幕一句通常挂 1–4 秒，2 秒一采样足以覆盖，还能把
-  「同一句话出现十几遍」的重复量压低一个量级；
+- **按视频长短选采样密度**：硬字幕一句可能只挂半秒，固定 2 秒一采样会整句漏掉；
+  默认 0.5 秒一采样，长视频再用总帧数预算（约 1200 帧）逐步放宽到最长 2 秒，
+  让短视频尽量不漏字、长视频不把 OCR 拖到不可用；
 - **只裁底部字幕带**：检测框少一大半，单帧耗时从整屏的约 1 秒降到约 0.4 秒，
   也顺手排除了画面中部的水印/角标；
 - **相邻相似即合并**：字幕有淡入淡出和断句变化，靠文本相似度（而非完全相等）
@@ -28,6 +29,11 @@ from .ocr import RapidOcrEngine, engine as default_engine
 from .transcript import TranscriptSegment
 
 DEFAULT_INTERVAL_SECONDS = 2.0
+# 采样密度按视频时长自适应：短视频 0.5 秒一帧（硬字幕可能只挂半秒），
+# 总帧数控制在 TARGET_SAMPLE_FRAMES 附近，长视频最粗退到 2 秒（与旧行为一致）。
+FINE_INTERVAL_SECONDS = 0.5
+MAX_INTERVAL_SECONDS = 2.0
+TARGET_SAMPLE_FRAMES = 1200
 # 字幕带：底部 35%。竖屏视频字幕同样在下方，比例通用。
 SUBTITLE_BAND = (0.65, 1.0)
 MIN_BAND_HEIGHT = 40
@@ -60,6 +66,39 @@ class HardSubResult:
     metrics: dict[str, Any] = field(default_factory=dict)
     # 实际跑在什么设备上：勾了 GPU 但 CUDA 不可用时是 cpu
     device: str = "cpu"
+
+
+def sample_interval_for(duration: float) -> float:
+    """按视频时长选采样间隔：短视频细扫，长视频用总帧数预算兜住耗时。"""
+    duration = float(duration or 0.0)
+    if duration <= 0:
+        return DEFAULT_INTERVAL_SECONDS
+    return min(
+        MAX_INTERVAL_SECONDS,
+        max(FINE_INTERVAL_SECONDS, duration / TARGET_SAMPLE_FRAMES),
+    )
+
+
+def probe_duration(video_path: Path) -> float:
+    """读视频时长，供采样密度决策；读不到时返回 0（调用方退回默认间隔）。
+
+    本地文件的 get_video_info 不带时长（duration=0），所以不能只依赖上游元数据，
+    这里自己开一次容器拿视频流/容器时长。只影响采样密度，失败不判任务失败。
+    """
+    try:
+        import av
+
+        with av.open(str(video_path)) as container:
+            stream = next(
+                (item for item in container.streams if item.type == "video"), None
+            )
+            if stream is not None and stream.duration and stream.time_base:
+                return float(stream.duration * stream.time_base)
+            if container.duration:
+                return float(container.duration / av.time_base)
+    except Exception:  # noqa: BLE001 - 探测失败只影响采样密度
+        return 0.0
+    return 0.0
 
 
 def _looks_cjk(text: str) -> bool:
