@@ -292,6 +292,29 @@ def test_history_task_keeps_video_on_the_left_even_before_the_player_loads() -> 
     assert "emptyNote.hidden = true" in mount_body, "播放器挂上后说明区没收起"
 
 
+def test_history_player_placeholder_is_itself_a_play_button() -> None:
+    """历史任务左栏的占位要能直接点：用户截图圈住里面的大三角问「为什么点不了」。
+
+    占位画着播放图标却不是按钮，页面上只有头栏那个小字「加载播放器」能用，看着就像坏了。
+    现在整块是按钮，点了走同一条 ensureResultBiliSession，并从 0 开播——用户点的是播放键，
+    取到流还得再按一次播放就还是「点了没反应」。
+    """
+    opening = re.search(r'<button id="resultMediaEmpty"[^>]*>', PAGE)
+    assert opening, "结果区占位不是 button，点不动"
+    assert "aria-label=" in opening.group(0), "占位播放键没有可读名字"
+    assert "bindListener('resultMediaEmpty', 'click'" in SCRIPT
+    assert "loadResultBiliPlayer({ autoplay: true })" in SCRIPT
+    load = SCRIPT.split("async function loadResultBiliPlayer(", 1)[1].split("\n}\n", 1)[0]
+    assert "ensureResultBiliSession()" in load
+    assert "seekResultVideo(0)" in load, "点占位只加载不播，用户还得再按一次播放"
+    assert "resultMediaEmpty" in load, "连接中没把占位置灰"
+    apply_body = SCRIPT.split("function applyResultMedia(", 1)[1].split("\n}\n", 1)[0]
+    assert "emptyNote.disabled = false" in apply_body, "换任务时占位还停在 disabled"
+    empty = STYLE.split("\n.result-media-empty {", 1)[1].split("\n}", 1)[0]
+    for rule in ("border: 0", "background: transparent", "cursor: pointer"):
+        assert rule in empty, f"占位按钮的默认外观没抹干净：缺 {rule}"
+
+
 def test_link_history_is_rendered_by_the_page_not_the_browser() -> None:
     """浏览器的自动填充气泡不能改宽：Chromium 里封顶 456px 且单行省略，
     长 BV 链接永远只露前三十来个字符。输入框必须有自己的「最近链接」，

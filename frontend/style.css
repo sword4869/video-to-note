@@ -1005,7 +1005,8 @@ input[type="checkbox"] {
 .result-media-load:hover:not(:disabled) { border-color: var(--blue); }
 .result-media-load:disabled { opacity: 0.6; cursor: progress; }
 .result-media.is-placeholder .result-video { display: none; }
-/* 链接任务还没加载播放器：左栏照旧占着，中间给一条「怎么开始」的说明，别留一块纯白 */
+/* 链接任务还没加载播放器：左栏照旧占着，中间给一条「怎么开始」的说明，别留一块纯白。
+   整块本身就是按钮（跟点「加载播放器」一个动作），所以先抹掉 button 的默认外观 */
 .result-media-empty {
     display: flex;
     flex-direction: column;
@@ -1015,11 +1016,18 @@ input[type="checkbox"] {
     flex: 1 1 auto;
     min-height: 0;
     padding: 20px;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
     color: var(--text-muted);
     font-size: 12px;
     line-height: 1.7;
     text-align: center;
+    cursor: pointer;
 }
+.result-media-empty:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 8px; }
+/* 连接中：占位别让人以为还能再点一次（cursor 也换成进度态） */
+.result-media-empty:disabled { cursor: progress; }
 .result-media-empty-icon {
     display: grid;
     place-items: center;
@@ -1030,6 +1038,14 @@ input[type="checkbox"] {
     border-radius: 50%;
     background: var(--surface-raised);
     color: var(--text-soft);
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+/* 悬停/聚焦整块时点亮中间那个圆：跟空预览舞台上的大播放键同一套提示 */
+.result-media-empty:hover:not(:disabled) .result-media-empty-icon,
+.result-media-empty:focus-visible .result-media-empty-icon {
+    border-color: var(--blue);
+    background: var(--blue-soft);
+    color: var(--blue);
 }
 .result-media.is-collapsed .result-media-empty { display: none; }
 /* 播放器按原始比例缩到容器里：宽度不拉满，否则 16:9 的视频上下被裁、两边留一大块黑 */

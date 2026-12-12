@@ -312,13 +312,13 @@
                         <button id="resultMediaToggle" class="result-media-toggle" type="button" aria-expanded="true" title="收起播放器">收起</button>
                     </div>
                     <!-- 链接任务还没解析播放器：左栏先占着位置（「左视频右字幕」不塌成单栏），
-                         点「加载播放器」或字幕里的时间再去取流 -->
-                    <div id="resultMediaEmpty" class="result-media-empty" hidden>
+                         点「加载播放器」、字幕里的时间，或直接点这块占位再去取流 -->
+                    <button id="resultMediaEmpty" class="result-media-empty" type="button" title="加载播放器并开始播放" aria-label="加载播放器并开始播放" hidden>
                         <span class="result-media-empty-icon" aria-hidden="true">
                             <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M9.4 7.1v9.8c0 .55.6.88 1.07.6l7.9-4.9a.7.7 0 0 0 0-1.2l-7.9-4.9a.7.7 0 0 0-1.07.6Z"/></svg>
                         </span>
-                        <span>播放器还没加载。点「加载播放器」，或点字幕里的任意时间开始播放。</span>
-                    </div>
+                        <span>播放器还没加载。点这里或「加载播放器」开始播放，也可以点字幕里的任意时间。</span>
+                    </button>
                     <video id="resultVideo" class="result-video" controls playsinline preload="metadata"></video>
                 </div>
                 <div id="resultSplitter" class="result-splitter" role="separator" aria-orientation="vertical" aria-label="拖动调整视频与正文的宽度" aria-valuemin="26" aria-valuemax="74" aria-valuenow="52" tabindex="0" title="拖动调节左右宽度；双击恢复一半" hidden></div>
@@ -621,6 +621,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261212-9"></script>
+<script src="script.js?v=20261212-10"></script>
 </body>
 </html>

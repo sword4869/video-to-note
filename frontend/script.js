@@ -304,6 +304,8 @@ function bindEvents() {
         setResultMediaCollapsed(!panel.classList.contains('is-collapsed'));
     });
     bindListener('resultMediaLoadBtn', 'click', loadResultBiliPlayer);
+    // 左栏占位整块也是播放键：用户点的是画面里的大三角，取到流就该直接开播
+    bindListener('resultMediaEmpty', 'click', () => loadResultBiliPlayer({ autoplay: true }));
     // 链接输入框里的播放键：在结果区那块的预览区里播，不开弹窗
     bindListener('videoPlayBtn', 'click', openLinkPreview);
     // 空舞台整块也是播放键：跟上面那个同一条路，不用去够输入框角落里的小键
@@ -4219,7 +4221,11 @@ function applyResultMedia(taskContext) {
     if (!panel) return;
     panel.classList.remove('is-audio', 'is-placeholder');
     const emptyNote = byId('resultMediaEmpty');
-    if (emptyNote) emptyNote.hidden = true;
+    if (emptyNote) {
+        emptyNote.hidden = true;
+        // 上一个任务可能停在「连接中」：换任务时占位要重新可点
+        emptyNote.disabled = false;
+    }
     const loadButton = byId('resultMediaLoadBtn');
     if (loadButton) {
         loadButton.hidden = true;
@@ -4359,15 +4365,21 @@ async function openBiliResultPlayer(seconds) {
     seekResultVideo(seconds);
 }
 
-// 结果区占位态上的「加载播放器」：和点时间轴走同一条解析路径，只是不跳时间
-async function loadResultBiliPlayer() {
+// 结果区占位态上的「加载播放器」：和点时间轴走同一条解析路径，只是不跳时间。
+// 占位整块被点时传 autoplay：取到流就从 0 开播，别让用户对着大三角再按一次播放。
+async function loadResultBiliPlayer(options = {}) {
     const button = byId('resultMediaLoadBtn');
+    const stage = byId('resultMediaEmpty');
+    // 占位本身就是播放键（autoplay）：按钮那条路只加载、不替用户按播放
+    const autoplay = Boolean(options && options.autoplay);
     if (button) {
         button.disabled = true;
         button.textContent = '连接中…';
     }
+    if (stage) stage.disabled = true;
     try {
         await ensureResultBiliSession();
+        if (autoplay && resultBiliSession) seekResultVideo(0);
     } catch (error) {
         setResultMediaStatus(error.message);
         showToast(error.message, 'error');
@@ -4376,6 +4388,7 @@ async function loadResultBiliPlayer() {
             button.disabled = false;
             button.textContent = '加载播放器';
         }
+        if (stage && !resultBiliSession) stage.disabled = false;
     }
 }
 
