@@ -47,12 +47,50 @@ def is_available() -> bool:
     return importlib.util.find_spec("rapidocr_onnxruntime") is not None
 
 
+# Windows 的 DLL 搜索路径是进程级、有总量上限的资源：os.add_dll_directory
+# 每次调用都会追加且**不去重**，累积超过约 32767 字符后，下一次调用直接抛
+# WinError 206（"文件名或扩展名太长"）——哪怕传进去的路径只有几十个字符。
+# 2026-12-12 实测：7 个 nvidia 目录（每个约 68 字符）重复注入到第 69 轮触顶，
+# 之后 import av 就死在 PyAV 的 delvewheel 补丁上，报错指向 av.libs 这个
+# 56 字符的短路径，看起来像 Windows 长路径问题，实际是这里的额度被吃光了。
+# 所以注入必须严格每进程一次；探测结果也必须缓存——/api/health 过去每次
+# 轮询都要重跑一遍探测，既是慢，也正是把额度啃干净的触发源。
+_DLL_DIRS_LOCK = threading.Lock()
+_DLL_DIRS_CACHE: list[str] | None = None
+
+_CUDA_PROBE_LOCK = threading.Lock()
+_CUDA_PROBE: bool | None = None
+
+
 def cuda_available() -> bool:
-    """本机是否真的能跑 CUDA 推理。
+    """本机是否真的能跑 CUDA 推理；结果按进程缓存，只真正探测一次。
 
     光装 onnxruntime-gpu 不够：CUDA 12 / cuDNN 9 的运行库加载不起来时，
     provider 列表里根本不会出现 CUDAExecutionProvider。
+
+    探测要 import onnxruntime（约 1 秒），而这项能力在一个进程的生命周期内
+    不会变，重复探测只会白付这笔时间并反复注入 DLL 目录（见 _DLL_DIRS_CACHE
+    上方的说明）。多线程同时来问时由锁串行化，只会有人做一次真实探测。
     """
+    global _CUDA_PROBE
+    with _CUDA_PROBE_LOCK:
+        if _CUDA_PROBE is None:
+            _CUDA_PROBE = _probe_cuda()
+        return _CUDA_PROBE
+
+
+def reset_cuda_probe_cache() -> None:
+    """丢掉缓存的探测结果，下次调用 cuda_available() 重新探测。
+
+    只有测试用（换掉假的 onnxruntime 模块后需要重测）；运行时没有调用点——
+    补装了显卡运行库需要重启进程才生效，缓存不会因此说谎。
+    """
+    global _CUDA_PROBE
+    with _CUDA_PROBE_LOCK:
+        _CUDA_PROBE = None
+
+
+def _probe_cuda() -> bool:
     # DLL 目录必须在 import onnxruntime 之前挂上：provider 的依赖是在导入时解析的
     _add_cuda_dll_directories()
     try:
@@ -70,7 +108,19 @@ def _add_cuda_dll_directories() -> list[str]:
 
     ``nvidia-cuda-runtime-cu12`` / ``nvidia-cudnn-cu12`` 这类包把 DLL 放在
     ``site-packages/nvidia/<组件>/bin``，而 onnxruntime 不会自己去那里找。
+
+    每进程只真正注入一次，重复调用直接返回首次的结果：Windows 的 DLL 搜索
+    路径额度是全局共享的，反复注入会把额度啃光（见 _DLL_DIRS_CACHE 的说明）。
     """
+    global _DLL_DIRS_CACHE
+    with _DLL_DIRS_LOCK:
+        if _DLL_DIRS_CACHE is None:
+            _DLL_DIRS_CACHE = _inject_cuda_dll_directories()
+        return _DLL_DIRS_CACHE
+
+
+def _inject_cuda_dll_directories() -> list[str]:
+    """真正执行注入的那一半，只在 _add_cuda_dll_directories 的锁内调用一次。"""
     if os.name != "nt":
         return []
     roots: list[str] = []

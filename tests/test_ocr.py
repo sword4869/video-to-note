@@ -9,10 +9,27 @@ onnxruntime / rapidocr 模块验证四件事：
 """
 from __future__ import annotations
 
+import os
 import sys
 import types
 
+import pytest
+
 from backend import ocr
+
+
+@pytest.fixture(autouse=True)
+def _isolate_process_caches():
+    """两个进程级缓存都要在每个用例前后清掉。
+
+    探测结果和 DLL 目录注入都是"整个进程只做一次"的，跨用例复用会让断言
+    读到上一个用例的状态；打包/健康检查路径真的预热过之后更是如此。
+    """
+    ocr.reset_cuda_probe_cache()
+    ocr._DLL_DIRS_CACHE = None
+    yield
+    ocr.reset_cuda_probe_cache()
+    ocr._DLL_DIRS_CACHE = None
 
 
 def _fake_onnxruntime(providers: list[str]) -> types.ModuleType:
@@ -71,6 +88,8 @@ def test_cuda_available_reads_onnxruntime_providers(monkeypatch) -> None:
     assert ocr.cuda_available() is True
 
     monkeypatch.setitem(sys.modules, "onnxruntime", _fake_onnxruntime(["CPUExecutionProvider"]))
+    # 结果按进程缓存，换了 provider 列表要显式丢掉缓存才会重新探测
+    ocr.reset_cuda_probe_cache()
     assert ocr.cuda_available() is False
 
 
@@ -121,3 +140,61 @@ def test_engine_reuses_one_session_per_device(monkeypatch) -> None:
 
     assert created == [True, False]  # 每种设备各建一次
     assert engine.actual_device(True) == "cuda"
+
+
+def test_cuda_probe_runs_once_per_process(monkeypatch) -> None:
+    """能力探测只做一次：/api/health 每次轮询都读它，重探测就是白烧一秒。
+
+    更要命的是探测内部会调 _add_cuda_dll_directories()——重复执行会不断追加
+    Windows 的进程级 DLL 搜索路径（见下面两个用例）。
+    """
+    probes: list[bool] = []
+
+    def fake_probe() -> bool:
+        probes.append(True)
+        return True
+
+    monkeypatch.setattr(ocr, "_probe_cuda", fake_probe)
+
+    for _ in range(200):
+        assert ocr.cuda_available() is True
+
+    assert len(probes) == 1
+
+
+def test_dll_directories_injected_only_once(monkeypatch) -> None:
+    """DLL 目录每进程只注入一次（2026-12-12 WinError 206 事故的回归用例）。
+
+    os.add_dll_directory 只追加、不去重，而 Windows 给每个进程的额度约
+    32767 字符。重复注入把额度啃光之后，下一次调用直接抛 WinError 206，
+    哪个第三方包先调谁背锅——PyAV 的 delvewheel 补丁就死在 av.libs 这个
+    56 字符的短路径上，报错看着像 Windows 长路径问题，实际根因在这里。
+    """
+    injections: list[list[str]] = []
+
+    def fake_inject() -> list[str]:
+        injections.append(["nvidia/cublas/bin"])
+        return injections[-1]
+
+    monkeypatch.setattr(ocr, "_inject_cuda_dll_directories", fake_inject)
+
+    first = ocr._add_cuda_dll_directories()
+    for _ in range(200):
+        assert ocr._add_cuda_dll_directories() == first
+
+    assert len(injections) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="DLL 搜索路径额度是 Windows 独有的机制")
+def test_repeated_probes_do_not_exhaust_dll_search_path() -> None:
+    """端到端复现事故现场：探测 200 次之后仍然 import 得动 PyAV。
+
+    修复前这 200 次探测会注入 200 轮 nvidia 目录（每轮约 470 字符），远超
+    32767 的额度，随后 import av 就在 add_dll_directory(av.libs) 上抛
+    WinError 206——任务报「文件名或扩展名太长」，而那个路径只有 56 字符。
+    """
+    for _ in range(200):
+        ocr.cuda_available()
+
+    av = pytest.importorskip("av")
+    assert av.__version__

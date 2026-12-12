@@ -19,6 +19,7 @@ import urllib.request
 import uuid
 import zipfile
 from collections import deque
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -195,7 +196,30 @@ NOTE_IMAGE_REF_RE = re.compile(
     rf"(!\[[^\]]*\]\()\./(?:{FRAMES_DIR_NAME}|images)/([^)]+)\)"
 )
 
-app = FastAPI(title="VideoToNo API", version="1.4.8")
+
+def _warm_cuda_probe() -> None:
+    """启动后在后台线程里做一次 OCR 的 CUDA 能力探测。
+
+    探测本身要 import onnxruntime（约 1 秒），不该让第一个 /api/health 请求
+    来付这笔钱，更不该像以前那样每次前端轮询都重跑一遍：反复探测会不断往
+    进程的 DLL 搜索路径里追加目录，Windows 那份额度（约 32767 字符）被啃光
+    之后，import av 之类的第三方库会在一个很短的路径上报 WinError 206。
+    详见 backend/ocr.py 里 _DLL_DIRS_CACHE 的说明。
+    """
+    try:
+        ocr.cuda_available()
+    except Exception:  # noqa: BLE001 - 预热失败只影响能力探测，绝不能拖垮启动
+        pass
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # 后台线程而不是 await：onnxruntime 的导入阻塞在这里会拖慢整个服务启动。
+    threading.Thread(target=_warm_cuda_probe, name="cuda-probe", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="VideoToNo API", version="1.4.8", lifespan=_lifespan)
 
 
 def is_loopback_client(host: str | None) -> bool:
@@ -1978,7 +2002,8 @@ async def health_check() -> dict[str, Any]:
             "mcp_sse": MCP_SSE_ENABLED,
             # 硬字幕识别依赖 rapidocr-onnxruntime；缺了界面就把复选框说明掉
             "ocr": importlib.util.find_spec("rapidocr_onnxruntime") is not None,
-            # 装了 onnxruntime-gpu 且 CUDA 运行库能加载，画面 OCR 才会真的用显卡
+            # 装了 onnxruntime-gpu 且 CUDA 运行库能加载，画面 OCR 才会真的用显卡。
+            # 只读 ocr 的进程缓存（启动时已预热），健康接口本身不触发探测。
             "ocr_cuda": ocr.cuda_available(),
         },
     }
