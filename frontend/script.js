@@ -303,9 +303,9 @@ function bindEvents() {
         const panel = byId('resultMediaPanel');
         setResultMediaCollapsed(!panel.classList.contains('is-collapsed'));
     });
+    // 占位态的两个入口（头栏「加载并播放」与左栏整块占位）是同一个动作：解析 + 从 0 开播
     bindListener('resultMediaLoadBtn', 'click', loadResultBiliPlayer);
-    // 左栏占位整块也是播放键：用户点的是画面里的大三角，取到流就该直接开播
-    bindListener('resultMediaEmpty', 'click', () => loadResultBiliPlayer({ autoplay: true }));
+    bindListener('resultMediaEmpty', 'click', loadResultBiliPlayer);
     // 链接输入框里的播放键：在结果区那块的预览区里播，不开弹窗
     bindListener('videoPlayBtn', 'click', openLinkPreview);
     // 空舞台整块也是播放键：跟上面那个同一条路，不用去够输入框角落里的小键
@@ -339,6 +339,7 @@ function bindEvents() {
         if (recentTasksOpen) positionRecentTasksPanel();
     });
     bindResultVideoEvents();
+    bindPreviewVideoEvents();
     bindListener('showTranscriptTimeline', 'change', handleTranscriptTimelineChange);
     bindListener('formatSelect', 'change', toggleImageLayout);
     bindListener('refreshRecentTasksBtn', 'click', () => loadRecentTasks());
@@ -3963,7 +3964,7 @@ function renderTranscript(content, text) {
 // 两条来源：本机文件（上传的原始视频 / 跑过 OCR 或截图留下的 preview.mp4 / 只剩音频
 // 的 input.m4a）直接喂 <video>；只有链接、没有本地文件的任务走 B 站预览会话（后端
 // DASH 代理 + 本机登录态）。链接任务是懒加载的：打开一条历史笔记不该顺手发起网络请求，
-// 面板先停在占位态，点「加载播放器」或字幕时间才解析。
+// 面板先停在占位态，点「加载并播放」或字幕时间才解析。
 let currentMedia = null;
 let currentSourceUrl = '';
 let resultVideoPlayer = null; // dash.js 实例（只给 B 站流用）
@@ -4230,7 +4231,7 @@ function applyResultMedia(taskContext) {
     if (loadButton) {
         loadButton.hidden = true;
         loadButton.disabled = false;
-        loadButton.textContent = '加载播放器';
+        loadButton.textContent = '加载并播放';
     }
     const playableLink = hasBiliPreviewSource();
     // 本地这份是纯画面（平台预览视频）时，直接交给 B 站流：点时间轴要有声音
@@ -4244,15 +4245,15 @@ function applyResultMedia(taskContext) {
             return;
         }
         // 只有链接（或本地没音轨）的任务：打开笔记不偷偷联网，但把播放器的位置
-        // 留下来，点「加载播放器」或字幕时间才去解析带声音的 B 站流。
+        // 留下来，点「加载并播放」或字幕时间才去解析带声音的 B 站流。
         panel.hidden = false;
         panel.classList.add('is-placeholder');
         byId('resultVideo').hidden = true;
         if (emptyNote) emptyNote.hidden = false;
         if (loadButton) loadButton.hidden = false;
         setResultMediaStatus(silentLocal
-            ? '本地预览没有音轨：点「加载播放器」或字幕时间用 B 站流播放'
-            : '点「加载播放器」或字幕时间开始播放');
+            ? '本地预览没有音轨：点「加载并播放」或字幕时间用 B 站流播放'
+            : '点「加载并播放」或字幕时间开始播放');
         yieldResultMediaToPreview();
         setResultLayout();
         return;
@@ -4365,13 +4366,11 @@ async function openBiliResultPlayer(seconds) {
     seekResultVideo(seconds);
 }
 
-// 结果区占位态上的「加载播放器」：和点时间轴走同一条解析路径，只是不跳时间。
-// 占位整块被点时传 autoplay：取到流就从 0 开播，别让用户对着大三角再按一次播放。
-async function loadResultBiliPlayer(options = {}) {
+// 结果区占位态上的「加载并播放」，还有占位整块：和点时间轴走同一条解析路径，
+// 取到流就从 0 开播。两个入口、一个动作——只加载不出画面，看着就像点了没反应。
+async function loadResultBiliPlayer() {
     const button = byId('resultMediaLoadBtn');
     const stage = byId('resultMediaEmpty');
-    // 占位本身就是播放键（autoplay）：按钮那条路只加载、不替用户按播放
-    const autoplay = Boolean(options && options.autoplay);
     if (button) {
         button.disabled = true;
         button.textContent = '连接中…';
@@ -4379,14 +4378,14 @@ async function loadResultBiliPlayer(options = {}) {
     if (stage) stage.disabled = true;
     try {
         await ensureResultBiliSession();
-        if (autoplay && resultBiliSession) seekResultVideo(0);
+        if (resultBiliSession) seekResultVideo(0);
     } catch (error) {
         setResultMediaStatus(error.message);
         showToast(error.message, 'error');
     } finally {
         if (button && !resultBiliSession) {
             button.disabled = false;
-            button.textContent = '加载播放器';
+            button.textContent = '加载并播放';
         }
         if (stage && !resultBiliSession) stage.disabled = false;
     }
@@ -5187,6 +5186,58 @@ function bindResultVideoEvents() {
     if (!video) return;
     video.addEventListener('timeupdate', () => {
         if (!Number.isFinite(video.currentTime)) return;
+        highlightTranscriptAt(video.currentTime);
+    });
+}
+
+// 预览替任务播放器占着左栏时，字幕也要跟着它走：同一块位置，点任务播放器的播放键
+// 会跟读，点 URL 栏的播放键却不跟，看起来就是两套播放。只在「确实是同一条视频、
+// 同一个分 P」时才跟——输入框里可以换成另一条链接，拿别人的秒数去高亮当前任务的
+// 字幕是错的。
+function biliVideoId(value) {
+    const match = String(value || '').match(/BV[0-9A-Za-z]{10}/);
+    return match ? match[0] : '';
+}
+
+// 分 P 的秒数各算各的：P2 的时间不能拿去高亮 P1 的字幕，所以页码也要对上。
+function biliPageNumber(value) {
+    const match = String(value || '').match(/[?&]p=(\d+)/);
+    return match ? Number(match[1]) : 1;
+}
+
+// 短链（b23.tv）里没有 BV 号：退回规范化 URL 比较（忽略大小写、协议、结尾斜杠）。
+function comparableUrl(value) {
+    const url = normalizeVideoInput(value);
+    if (!url) return '';
+    try {
+        const parsed = new URL(url);
+        const host = parsed.hostname.toLowerCase().replace(/^(www|m|v)\./, '');
+        return `${host}${parsed.pathname.replace(/\/+$/, '')}`;
+    } catch {
+        return url.toLowerCase();
+    }
+}
+
+function previewFollowsTaskTranscript() {
+    if (!transcriptRows.length || !previewIsInResult()) return false;
+    const previewId = (previewSession && previewSession.bvid) || biliVideoId(previewUrl);
+    const taskId = biliVideoId(currentSourceUrl);
+    if (previewId && taskId) {
+        if (previewId !== taskId) return false;
+    } else {
+        const previewUrlKey = comparableUrl(previewUrl);
+        if (!previewUrlKey || previewUrlKey !== comparableUrl(currentSourceUrl)) return false;
+    }
+    const previewPage = Number(previewSession && previewSession.page) || 0;
+    return !previewPage || previewPage === biliPageNumber(currentSourceUrl);
+}
+
+function bindPreviewVideoEvents() {
+    const video = byId('previewVideo');
+    if (!video) return;
+    video.addEventListener('timeupdate', () => {
+        if (!Number.isFinite(video.currentTime)) return;
+        if (!previewFollowsTaskTranscript()) return;
         highlightTranscriptAt(video.currentTime);
     });
 }

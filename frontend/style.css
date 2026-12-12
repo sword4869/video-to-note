@@ -1006,7 +1006,7 @@ input[type="checkbox"] {
 .result-media-load:disabled { opacity: 0.6; cursor: progress; }
 .result-media.is-placeholder .result-video { display: none; }
 /* 链接任务还没加载播放器：左栏照旧占着，中间给一条「怎么开始」的说明，别留一块纯白。
-   整块本身就是按钮（跟点「加载播放器」一个动作），所以先抹掉 button 的默认外观 */
+   整块本身就是按钮（跟点「加载并播放」一个动作），所以先抹掉 button 的默认外观 */
 .result-media-empty {
     display: flex;
     flex-direction: column;

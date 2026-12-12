@@ -279,7 +279,7 @@ def test_history_task_keeps_video_on_the_left_even_before_the_player_loads() -> 
     """打开历史任务时也要保持「左视频右字幕」，不能先塌成单栏再跳回来。
 
     用户截图的原话是「点了一个历史任务，布局就变成这样了，我想要它依旧保持左视频
-    右字幕」：链接任务打开笔记不偷偷联网，播放器要点「加载播放器」才解析，所以左栏
+    右字幕」：链接任务打开笔记不偷偷联网，播放器要点「加载并播放」才解析，所以左栏
     先是一块占位。占位也算播放器位置，分栏照旧；只剩音频或用户收起播放器才退回单栏。
     """
     assert 'id="resultMediaEmpty"' in PAGE, "占位播放器没有说明区"
@@ -287,32 +287,54 @@ def test_history_task_keeps_video_on_the_left_even_before_the_player_loads() -> 
     assert "is-placeholder" not in layout, "占位播放器又被踢出左栏了，历史任务会塌成单栏"
     assert "is-collapsed" in layout and "is-audio" in layout, "只剩音频 / 收起播放器仍应退回单栏"
     apply_body = SCRIPT.split("function applyResultMedia(", 1)[1].split("\n}\n", 1)[0]
-    assert "emptyNote.hidden = false" in apply_body, "占位时没显示「点加载播放器」的说明"
+    assert "emptyNote.hidden = false" in apply_body, "占位时没显示「点加载并播放」的说明"
     mount_body = SCRIPT.split("function mountResultBiliPlayer(", 1)[1].split("\n}\n", 1)[0]
     assert "emptyNote.hidden = true" in mount_body, "播放器挂上后说明区没收起"
 
 
 def test_history_player_placeholder_is_itself_a_play_button() -> None:
-    """历史任务左栏的占位要能直接点：用户截图圈住里面的大三角问「为什么点不了」。
+    """历史任务左栏的占位要能直接点，并且和头栏按钮是同一个动作：解析 + 从 0 开播。
 
-    占位画着播放图标却不是按钮，页面上只有头栏那个小字「加载播放器」能用，看着就像坏了。
-    现在整块是按钮，点了走同一条 ensureResultBiliSession，并从 0 开播——用户点的是播放键，
-    取到流还得再按一次播放就还是「点了没反应」。
+    占位原来画着播放图标却不是按钮；头栏那个小字按钮则只解析、不替你按播放，文案却说
+    「开始播放」。两个入口现在都叫「加载并播放」、都走 loadResultBiliPlayer，不再靠参数
+    分叉——只加载不出画面，用户看到的就是点了没反应。
     """
     opening = re.search(r'<button id="resultMediaEmpty"[^>]*>', PAGE)
     assert opening, "结果区占位不是 button，点不动"
     assert "aria-label=" in opening.group(0), "占位播放键没有可读名字"
-    assert "bindListener('resultMediaEmpty', 'click'" in SCRIPT
-    assert "loadResultBiliPlayer({ autoplay: true })" in SCRIPT
+    assert "加载并播放" in PAGE, "小按钮还叫「加载播放器」，点完却直接开播"
+    assert "bindListener('resultMediaLoadBtn', 'click', loadResultBiliPlayer);" in SCRIPT
+    assert "bindListener('resultMediaEmpty', 'click', loadResultBiliPlayer);" in SCRIPT, (
+        "头栏按钮和占位又各走一套，迟早分叉"
+    )
     load = SCRIPT.split("async function loadResultBiliPlayer(", 1)[1].split("\n}\n", 1)[0]
     assert "ensureResultBiliSession()" in load
-    assert "seekResultVideo(0)" in load, "点占位只加载不播，用户还得再按一次播放"
+    assert "seekResultVideo(0)" in load, "加载完不播，用户还得再按一次播放"
+    assert "autoplay" not in load, "两个入口又被参数分成了两种行为"
     assert "resultMediaEmpty" in load, "连接中没把占位置灰"
     apply_body = SCRIPT.split("function applyResultMedia(", 1)[1].split("\n}\n", 1)[0]
     assert "emptyNote.disabled = false" in apply_body, "换任务时占位还停在 disabled"
     empty = STYLE.split("\n.result-media-empty {", 1)[1].split("\n}", 1)[0]
     for rule in ("border: 0", "background: transparent", "cursor: pointer"):
         assert rule in empty, f"占位按钮的默认外观没抹干净：缺 {rule}"
+
+
+def test_preview_playback_follows_the_task_transcript_like_the_result_player() -> None:
+    """URL 播放键和任务播放器不能一个跟字幕、一个不跟。
+
+    用户原话：加载历史任务后点播放器上的按钮，字幕会跟着走；点 URL 栏的播放键却不会。
+    预览替任务播放器占着左栏时就是同一块位置，timeupdate 必须走同一个 highlightTranscriptAt。
+    但输入框里可以换成另一条链接，所以只在 BV 号（分 P 也要对上）一致时才跟，否则
+    拿别人的秒数去高亮当前任务的字幕，看着像对的、其实是错的。
+    """
+    bind = SCRIPT.split("function bindPreviewVideoEvents(", 1)[1].split("\n}\n", 1)[0]
+    assert "timeupdate" in bind and "highlightTranscriptAt(" in bind
+    assert "previewFollowsTaskTranscript()" in bind, "预览播放没先校验是不是同一条视频"
+    assert "bindPreviewVideoEvents();" in SCRIPT, "预览播放器没绑时间轴跟读"
+    guard = SCRIPT.split("function previewFollowsTaskTranscript(", 1)[1].split("\n}\n", 1)[0]
+    assert "transcriptRows.length" in guard and "previewIsInResult()" in guard
+    assert "biliVideoId(" in guard and "biliPageNumber(" in guard, "分 P 不同也在跟字幕"
+    assert "comparableUrl(" in guard, "短链没有 BV 号时退不回 URL 比较"
 
 
 def test_link_history_is_rendered_by_the_page_not_the_browser() -> None:
