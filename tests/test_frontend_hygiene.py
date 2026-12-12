@@ -475,6 +475,62 @@ def test_progress_island_labels_the_actual_activity() -> None:
     )
 
 
+def test_manual_hardsub_region_editor_is_wired() -> None:
+    """结果页要能框选画面里的字幕区域，并用它重跑一次 OCR。
+
+    这条钉住三件事：按钮和覆盖层真的在页面上、重跑请求带 hardsub_region 且强制
+    OCR（不被平台字幕抢走）、默认框与后端字幕带保持一致。
+    """
+    for element in (
+        "adjustHardsubBtn",
+        "hardsubRegionEditor",
+        "hardsubRegionBox",
+        "hardsubRegionApplyBtn",
+        "hardsubRegionCancelBtn",
+        "hardsubRegionPlayBtn",
+    ):
+        assert f'id="{element}"' in PAGE, f"缺少 #{element}"
+    for name in (
+        "openHardsubRegionEditor",
+        "closeHardsubRegionEditor",
+        "applyHardsubRegion",
+        "reexecuteWithHardsubRegion",
+        "videoContentRect",
+        "resizeHardsubRegion",
+        "updateHardsubRegionButton",
+    ):
+        assert f"function {name}(" in SCRIPT, f"缺少 {name}"
+    assert ".region-box" in STYLE and ".region-handle" in STYLE
+    assert "bindListener('adjustHardsubBtn', 'click', openHardsubRegionEditor);" in SCRIPT
+    assert "videoContentRect(" in SCRIPT and "Math.min(rect.width / viewWidth" in SCRIPT, (
+        "object-fit: contain 的黑边没有换算，框选会偏"
+    )
+
+    rerun = re.search(r"async function reexecuteWithHardsubRegion\(.*?\n\}", SCRIPT, re.S)
+    assert rerun, "没有重跑入口"
+    body = rerun.group(0)
+    for needle in (
+        "resumeCurrent: true",
+        "retranscribe: true",
+        "transcriptOnly: true",
+        "ocrHardsub: true",
+        "preferSubtitles: false",
+        "hardsubRegion: region",
+    ):
+        assert needle in body, f"重跑缺少 {needle}"
+    assert "hardsub_region = overrides.hardsubRegion" in SCRIPT, (
+        "请求体没有带上手动框选区域"
+    )
+
+    backend = (
+        Path(__file__).resolve().parents[1] / "backend" / "hardsub.py"
+    ).read_text(encoding="utf-8")
+    assert "SUBTITLE_BAND = (0.55, 1.0)" in backend
+    assert "y: 0.55" in SCRIPT and "h: 0.45" in SCRIPT, (
+        "前端默认框与后端默认字幕带不一致"
+    )
+
+
 def test_link_history_is_rendered_by_the_page_not_the_browser() -> None:
     """浏览器的自动填充气泡不能改宽：Chromium 里封顶 456px 且单行省略，
     长 BV 链接永远只露前三十来个字符。输入框必须有自己的「最近链接」，

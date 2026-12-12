@@ -209,6 +209,7 @@
                 </div>
                 <div class="result-actions">
                     <button id="regenerateBtn" class="button ghost" type="button" disabled>基于转录重新生成</button>
+                    <button id="adjustHardsubBtn" class="button ghost" type="button" disabled title="在画面上框选 OCR 只读的字幕区域，并用它重新生成字幕稿">调整字幕区域</button>
                     <label class="check-field timeline-toggle" id="transcriptTimelineField" hidden>
                         <input type="checkbox" id="showTranscriptTimeline">
                         <span>复制时包含时间轴</span>
@@ -614,7 +615,28 @@
     </div>
 </div>
 
+<!-- 硬字幕区域框选：整块是 fixed 覆盖层，只有框和工具条吃指针事件，
+     阴影外的播放器控件仍可点，方便边调边暂停/拖动进度。 -->
+<div id="hardsubRegionEditor" class="region-editor" hidden aria-label="字幕识别区域">
+    <div id="hardsubRegionBox" class="region-box" tabindex="0" role="application" aria-label="拖动或拉伸来选择字幕区域">
+        <span class="region-handle" data-region-handle="nw" aria-hidden="true"></span>
+        <span class="region-handle" data-region-handle="n" aria-hidden="true"></span>
+        <span class="region-handle" data-region-handle="ne" aria-hidden="true"></span>
+        <span class="region-handle" data-region-handle="e" aria-hidden="true"></span>
+        <span class="region-handle" data-region-handle="se" aria-hidden="true"></span>
+        <span class="region-handle" data-region-handle="s" aria-hidden="true"></span>
+        <span class="region-handle" data-region-handle="sw" aria-hidden="true"></span>
+        <span class="region-handle" data-region-handle="w" aria-hidden="true"></span>
+    </div>
+    <div class="region-toolbar" role="dialog" aria-modal="false" aria-label="调整字幕区域">
+        <span id="hardsubRegionHint" class="region-toolbar-text">拖动 / 拉伸矩形，框住画面中的字幕</span>
+        <button id="hardsubRegionPlayBtn" class="button ghost compact-button" type="button" title="播放或暂停视频，方便对准某一帧">播放</button>
+        <button id="hardsubRegionCancelBtn" class="button ghost compact-button" type="button">取消</button>
+        <button id="hardsubRegionApplyBtn" class="button primary compact-button" type="button">用这个区域重新识别</button>
+    </div>
+</div>
+
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261212-23"></script>
+<script src="script.js?v=20261212-24"></script>
 </body>
 </html>

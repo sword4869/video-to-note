@@ -1863,3 +1863,58 @@ input[type="checkbox"] {
     #biliLibFolderSelect { max-width: 100%; flex: 1 1 160px; }
     .bili-lib-count { margin-left: 0; }
 }
+
+/* ---- 硬字幕区域框选：固定层只让框和工具条吃事件，阴影外的播放器控件仍可点 ---- */
+.region-editor { position: fixed; inset: 0; z-index: 800; pointer-events: none; }
+.region-box {
+    position: fixed;
+    border: 2px solid var(--green);
+    border-radius: 2px;
+    background: transparent;
+    box-shadow: 0 0 0 9999px rgba(4, 9, 14, 0.62);
+    cursor: move;
+    pointer-events: auto;
+    touch-action: none;
+    outline: none;
+}
+.region-box:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.region-box.is-dragging { cursor: grabbing; }
+.region-handle {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    box-sizing: border-box;
+    border: 2px solid var(--green);
+    border-radius: 2px;
+    background: var(--surface);
+}
+.region-handle[data-region-handle="nw"] { left: -6px; top: -6px; cursor: nwse-resize; }
+.region-handle[data-region-handle="n"] { left: 50%; top: -6px; margin-left: -6px; cursor: ns-resize; }
+.region-handle[data-region-handle="ne"] { right: -6px; top: -6px; cursor: nesw-resize; }
+.region-handle[data-region-handle="e"] { right: -6px; top: 50%; margin-top: -6px; cursor: ew-resize; }
+.region-handle[data-region-handle="se"] { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.region-handle[data-region-handle="s"] { left: 50%; bottom: -6px; margin-left: -6px; cursor: ns-resize; }
+.region-handle[data-region-handle="sw"] { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.region-handle[data-region-handle="w"] { left: -6px; top: 50%; margin-top: -6px; cursor: ew-resize; }
+.region-toolbar {
+    position: fixed;
+    top: 14px;
+    left: 50%;
+    z-index: 801;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(780px, calc(100vw - 24px));
+    padding: 8px 10px;
+    transform: translateX(-50%);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-raised);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    pointer-events: auto;
+}
+.region-toolbar-text { color: var(--text-soft); font-size: 12px; line-height: 1.5; }
+@media (max-width: 680px) {
+    .region-toolbar { flex-wrap: wrap; justify-content: center; width: calc(100vw - 20px); }
+    .region-toolbar-text { flex: 1 1 100%; text-align: center; }
+}

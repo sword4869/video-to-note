@@ -124,6 +124,38 @@ def crop_subtitle_band(
     return frame[top:bottom, :]
 
 
+def crop_frame_region(
+    frame: np.ndarray, region: dict[str, float] | None
+) -> np.ndarray:
+    """按归一化 (x, y, w, h) 裁出画面区域；非法/缺失时退回默认字幕带。
+
+    前端框选出来的坐标是相对整帧的比例，这里只做夹取和最小 2px 保护，
+    不让越界坐标切出空图（空图会让 OCR 直接返回空结果）。
+    """
+    height, width = frame.shape[:2]
+    if not isinstance(region, dict) or height <= 0 or width <= 0:
+        return crop_subtitle_band(frame)
+    try:
+        x = float(region.get("x", 0.0))
+        y = float(region.get("y", 0.0))
+        w = float(region.get("w", 0.0))
+        h = float(region.get("h", 0.0))
+    except (TypeError, ValueError):
+        return crop_subtitle_band(frame)
+    if w <= 0 or h <= 0:
+        return crop_subtitle_band(frame)
+
+    x = min(max(x, 0.0), 0.999)
+    y = min(max(y, 0.0), 0.999)
+    w = min(w, 1.0 - x)
+    h = min(h, 1.0 - y)
+    x0 = min(int(round(x * width)), width - 1)
+    y0 = min(int(round(y * height)), height - 1)
+    x1 = min(width, max(x0 + 2, int(round((x + w) * width))))
+    y1 = min(height, max(y0 + 2, int(round((y + h) * height))))
+    return frame[y0:y1, x0:x1]
+
+
 def iter_sampled_frames(
     video_path: Path,
     interval: float = DEFAULT_INTERVAL_SECONDS,
@@ -264,12 +296,15 @@ def recognize_video(
     should_abort: Callable[[], bool] | None = None,
     progress: Callable[[float, float], None] | None = None,
     segment_callback: Callable[[TranscriptSegment], None] | None = None,
+    region: dict[str, float] | None = None,
     use_cuda: bool = False,
 ) -> HardSubResult:
     """整段视频跑一遍硬字幕识别。取消/异常由调用方兜住。
 
     segment_callback：每合并出一句完整的字幕就回调一次。OCR 是逐帧扫的，等整段
     扫完再一次性返回时，界面上几分钟都没有字；回调让任务层能边扫边展示。
+
+    region：前端手动框选的字幕区域（整帧比例 x/y/w/h）；None 时走默认底部字幕带。
     """
     engine = ocr_engine or default_engine
     segments: list[TranscriptSegment] = []
@@ -288,7 +323,7 @@ def recognize_video(
     ):
         sampled += 1
         last_time = timestamp
-        band = crop_subtitle_band(frame)
+        band = crop_frame_region(frame, region) if region else crop_subtitle_band(frame)
         blocks = engine.recognize(band, min_score=MIN_SCORE, use_cuda=use_cuda)
         texts = [block.text for block in blocks]
         text = join_blocks(texts)

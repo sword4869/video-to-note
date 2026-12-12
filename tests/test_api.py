@@ -1427,6 +1427,38 @@ async def test_task_status_carries_live_transcript_window() -> None:
 
 
 @pytest.mark.asyncio
+async def test_task_status_exposes_manual_hardsub_region(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """框选区域随任务 manifest 落盘，前端重开任务时要能回填到编辑器。"""
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    task_id = "region-task"
+    (tmp_path / task_id).mkdir()
+    main.tasks[task_id] = main.new_task(task_id=task_id)
+    request = main.SummarizeRequest(
+        video_url="https://www.bilibili.com/video/BV1xx",
+        llm_config=main.LLMConfig(),
+        hardsub_region=main.HardsubRegion(x=0.1, y=0.6, w=0.8, h=0.3),
+    )
+    try:
+        main.write_task_manifest(task_id, request, None, "web")
+        payload = await main.get_task_status(task_id)
+        assert payload["hardsub_region"] == {
+            "x": 0.1,
+            "y": 0.6,
+            "w": 0.8,
+            "h": 0.3,
+        }
+    finally:
+        main.tasks.pop(task_id, None)
+
+
+def test_hardsub_region_must_fit_inside_the_frame() -> None:
+    with pytest.raises(ValueError):
+        main.HardsubRegion(x=0.8, y=0.0, w=0.5, h=0.2)
+
+
+@pytest.mark.asyncio
 async def test_segment_reporter_accumulates_and_resets_per_run() -> None:
     """引擎的逐段回调经 call_soon_threadsafe 落到任务上；换一轮转写要清空旧字幕。"""
     task = main.new_task("processing", "live-reporter-task")

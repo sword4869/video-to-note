@@ -72,7 +72,7 @@ class NoCacheStaticFiles(StaticFiles):
         else:
             response.headers["Cache-Control"] = "no-cache"
         return response
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from . import paraformer_asr, secret_box
 from . import hardsub, ocr
@@ -711,6 +711,21 @@ class LLMConfig(BaseModel):
     custom_model_name: str | None = None
 
 
+class HardsubRegion(BaseModel):
+    """画面 OCR 的自定义裁剪区域；x/y/w/h 都是画面宽高的比例（0–1）。"""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
+
+    @model_validator(mode="after")
+    def _fits_inside_frame(self) -> "HardsubRegion":
+        if self.x + self.w > 1.0 + 1e-6 or self.y + self.h > 1.0 + 1e-6:
+            raise ValueError("字幕区域必须落在画面范围内")
+        return self
+
+
 class SummarizeRequest(BaseModel):
     video_url: str = ""
     upload_task_id: str | None = None
@@ -725,6 +740,8 @@ class SummarizeRequest(BaseModel):
     prefer_subtitles: bool = True
     # 硬字幕直读：抽帧 OCR 读画面里的字幕，读不够再回退语音转写
     ocr_hardsub: bool = False
+    # 手动框选的字幕区域；只在 ocr_hardsub=True 时生效，None 用默认底部字幕带
+    hardsub_region: HardsubRegion | None = None
     include_screenshots: bool = False
     screenshot_interval: int = Field(default=30, ge=5, le=300)
     whisper_model: str = "base"
@@ -743,8 +760,11 @@ class TranscribeRequest(BaseModel):
     upload_task_id: str | None = None
     resume_task_id: str | None = None
     processing_mode: Literal["reuse", "restart"] = "reuse"
+    retranscribe: bool = False
     prefer_subtitles: bool = True
     ocr_hardsub: bool = False
+    # 手动框选的字幕区域（整帧比例）；只在 ocr_hardsub=True 时生效
+    hardsub_region: HardsubRegion | None = None
     whisper_model: str = "base"
     use_gpu: bool = False
     # B 站分 P 显式选择（页码从 1 起）；None/空 = 按 URL ?p=N 规则（缺省全部）
@@ -1063,6 +1083,10 @@ def write_task_manifest(
         "processing_mode": request.processing_mode,
         "retranscribe": request.retranscribe,
         "output": request.output,
+        # 手动框选的字幕区域随任务落盘：重开任务时前端能回填，复跑也解释得清
+        "hardsub_region": (
+            request.hardsub_region.model_dump() if request.hardsub_region else None
+        ),
         # origin=agent 的纯转录任务不进网页端历史（见 list_recent_tasks）
         "origin": origin,
         "summary_style": request.summary_style,
@@ -1317,6 +1341,9 @@ def task_status_payload(task_id: str, task: dict[str, Any]) -> dict[str, Any]:
         manifest,
         str(task.get("output") or manifest.get("output") or "note"),
     )
+    region = manifest.get("hardsub_region")
+    if isinstance(region, dict):
+        payload["hardsub_region"] = region
     live_segments = task.get("_live_segments")
     if int(task.get("_live_run") or 0):
         # 边转边看：只带最近 LIVE_TRANSCRIPT_WINDOW 段，前端按 i 做增量合并。
@@ -2790,12 +2817,15 @@ async def run_hardsub_ocr(
     use_gpu: bool = False,
     note_fallback: Callable[[], None] | None = None,
     duration: float = 0.0,
+    region: HardsubRegion | dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """硬字幕直读：抽帧 → 裁字幕带 → OCR。读够了返回 transcript_result，否则 None。
 
     duration 只用于日志里的预计帧数：采样间隔固定 0.5 秒（硬字幕一句可能只挂半秒，
     长视频也按同样密度扫，优先不漏字，耗时随视频时长线性增长）。本地文件的元数据
     没有时长时会自己探一次容器。
+
+    region：前端手动框选的字幕区域（整帧比例）；None 时走默认底部字幕带。
 
     note_fallback 由 process_video_task 传入：预览视频走下放接口时会在 ``notes``
     里留下说明，主流程负责把它们写进任务日志（这个助手是模块级函数，看不见那里的
@@ -2842,6 +2872,21 @@ async def run_hardsub_ocr(
         + (f"，预计约 {expected_frames} 帧" if expected_frames else "")
         + "；长视频也按 0.5 秒细扫，耗时随视频时长线性增长"
     )
+    if isinstance(region, HardsubRegion):
+        region_data = region.model_dump()
+    elif isinstance(region, dict) and region:
+        region_data = dict(region)
+    else:
+        region_data = None
+    if region_data:
+        task["logs"].append(
+            "硬字幕区域：横向 {:.0%}–{:.0%}，纵向 {:.0%}–{:.0%}（手动框选）".format(
+                region_data["x"],
+                region_data["x"] + region_data["w"],
+                region_data["y"],
+                region_data["y"] + region_data["h"],
+            )
+        )
 
     loop = asyncio.get_running_loop()
     last_report = {"position": -1.0, "at": 0.0}
@@ -2876,6 +2921,7 @@ async def run_hardsub_ocr(
             should_abort=should_abort,
             progress=report,
             segment_callback=segment_callback,
+            region=region_data,
             use_cuda=use_cuda,
         )
     except Exception as error:  # noqa: BLE001 - OCR 失败只降级，不判任务失败
@@ -3040,6 +3086,15 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
             and request.ocr_hardsub
             and not bili_pages_to_transcribe
         ):
+            # 复跑同一条任务时没显式带区域，就沿用上次落盘的那个框，别悄悄退回默认
+            hardsub_region = request.hardsub_region
+            if hardsub_region is None and resume_task_id and request.retranscribe:
+                stored_region = read_task_manifest(resume_task_id).get("hardsub_region")
+                if isinstance(stored_region, dict):
+                    try:
+                        hardsub_region = HardsubRegion.model_validate(stored_region)
+                    except ValueError:
+                        hardsub_region = None
             transcript_result = await run_hardsub_ocr(
                 task,
                 task_id,
@@ -3052,6 +3107,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                 request.use_gpu,
                 note_api_fallback,
                 duration=float(info.get("duration") or 0),
+                region=hardsub_region,
             )
 
         raise_if_cancel_requested(task)

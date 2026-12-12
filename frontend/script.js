@@ -277,6 +277,29 @@ function bindEvents() {
     bindListener('cancelTaskBtn', 'click', cancelCurrentTask);
     bindListener('downloadMdBtn', 'click', downloadSummary);
     bindListener('copyNoteBtn', 'click', copyFullNote);
+    bindListener('adjustHardsubBtn', 'click', openHardsubRegionEditor);
+    bindListener('hardsubRegionCancelBtn', 'click', closeHardsubRegionEditor);
+    bindListener('hardsubRegionApplyBtn', 'click', applyHardsubRegion);
+    bindListener('hardsubRegionPlayBtn', 'click', () => {
+        if (!activeRegionVideo) return;
+        if (activeRegionVideo.paused) {
+            activeRegionVideo.play().catch(() => {});
+        } else {
+            activeRegionVideo.pause();
+        }
+        updateHardsubRegionPlayLabel();
+    });
+    const regionBox = byId('hardsubRegionBox');
+    if (regionBox) {
+        regionBox.addEventListener('pointerdown', onHardsubRegionPointerDown);
+    }
+    window.addEventListener('pointermove', onHardsubRegionPointerMove);
+    window.addEventListener('pointerup', onHardsubRegionPointerUp);
+    window.addEventListener('pointercancel', onHardsubRegionPointerUp);
+    ['previewVideo', 'resultVideo'].forEach((id) => {
+        const video = byId(id);
+        if (video) video.addEventListener('loadedmetadata', updateHardsubRegionButton);
+    });
     // 时间轴用事件委托：正文每次重渲染都换一批节点，逐个绑监听会漏掉新的那些
     bindListener('markdownContent', 'click', onMarkdownContentClick);
     bindListener('resultMediaToggle', 'click', () => {
@@ -696,6 +719,27 @@ function formatElapsedCompact(value) {
     return `${seconds}秒`;
 }
 
+// 每条任务状态都带来源与可能的字幕区域：轮询/打开历史时一起同步，
+// 重跑时才知道该用哪个来源、框选编辑器该回填到哪。
+function syncTaskContext(task) {
+    if (!task || typeof task !== 'object') return;
+    currentTaskSourceUrl = typeof task.source_url === 'string' ? task.source_url : '';
+    const filename = typeof task.uploaded_filename === 'string' ? task.uploaded_filename : '';
+    currentTaskSourceType = filename ? 'local' : (currentTaskSourceUrl ? 'url' : 'local');
+    currentHardsubRegion = normalizeHardsubRegion(task.hardsub_region);
+}
+
+function normalizeHardsubRegion(value) {
+    if (!value || typeof value !== 'object') return null;
+    const x = Number(value.x);
+    const y = Number(value.y);
+    const w = Number(value.w);
+    const h = Number(value.h);
+    if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+    if (x < 0 || y < 0 || x + w > 1.0001 || y + h > 1.0001) return null;
+    return { x, y, w, h };
+}
+
 async function openRecentTask(taskId) {
     // 历史任务是另一条视频：输入框里那个链接的预览先收起来，别让它挡住新结果
     closeLinkPreview({ restoreFocus: false });
@@ -706,7 +750,7 @@ async function openRecentTask(taskId) {
         const task = await readResponse(response, '读取任务失败');
         resetTaskView();
         currentTaskId = taskId;
-        currentTaskSourceUrl = typeof task.source_url === 'string' ? task.source_url : '';
+        syncTaskContext(task);
         if (task.source_url) {
             byId('sourceType').value = 'url';
             byId('videoUrl').value = task.source_url;
@@ -3038,12 +3082,13 @@ async function startSummary(options = {}) {
     }
     flushPendingPrefs();   // 本次提交用的设置必须同步落盘，不能留在防抖里
     if (options.outputMode) setOutputMode(options.outputMode);
+    const transcriptOnly = options.transcriptOnly ?? isTranscriptMode();
 
     const resumeTaskId = options.resumeCurrent ? currentTaskId : null;
     const retranscribe = Boolean(options.retranscribe);
     const selectedMode = document.querySelector('input[name="processingMode"]:checked')?.value || 'restart';
     const forceRestart = Boolean(options.forceRestart || (!resumeTaskId && selectedMode === 'restart'));
-    const request = validateAndBuildRequestBase(resumeTaskId);
+    const request = validateAndBuildRequestBase(resumeTaskId, transcriptOnly);
     if (!request) return;
     // 所选 Whisper 模型未完整缓存时，先弹窗决定手动导入还是自动下载。
     // 以下情况跳过：有可复用的转录且这次不从头跑（不用 Whisper）、明显走平台字幕的提交
@@ -3074,7 +3119,8 @@ async function startSummary(options = {}) {
 
     // B 站链接且未填写凭据时，询问是否先补充（AI 字幕需要登录态）
     if (
-        !biliPromptDismissed
+        !options.skipBiliPrompt
+        && !biliPromptDismissed
         && request.sourceType !== 'local'
         && isBilibiliUrl(request.videoUrl)
         && !hasBiliCredentials()
@@ -3112,8 +3158,12 @@ async function startSummary(options = {}) {
         }
 
         const config = buildSummarizeConfig(
-            videoUrl, uploadTaskId, resumeTaskId, forceRestart, request.transcriptOnly,
-            retranscribe
+            videoUrl, uploadTaskId, resumeTaskId, forceRestart, transcriptOnly,
+            retranscribe, {
+                ocrHardsub: options.ocrHardsub,
+                preferSubtitles: options.preferSubtitles,
+                hardsubRegion: options.hardsubRegion,
+            }
         );
         addLog(request.transcriptOnly
             ? '正在提交转写任务（只到字幕稿为止，不调用大模型）'
@@ -3145,9 +3195,9 @@ async function startSummary(options = {}) {
     }
 }
 
-function validateAndBuildRequestBase(resumeTaskId = null) {
+function validateAndBuildRequestBase(resumeTaskId = null, transcriptOnlyOverride = null) {
     const sourceType = byId('sourceType').value;
-    const transcriptOnly = isTranscriptMode();
+    const transcriptOnly = transcriptOnlyOverride ?? isTranscriptMode();
     const modelConfig = transcriptOnly ? null : getSelectedModelConfig();
     const apiKey = typedApiKey();
 
@@ -3250,11 +3300,11 @@ function applyPipelineHints() {
 
 function buildSummarizeConfig(
     videoUrl, uploadTaskId, resumeTaskId = null, forceRestart = false, transcriptOnly = false,
-    retranscribe = false
+    retranscribe = false, overrides = {}
 ) {
     const config = {
         video_url: videoUrl,
-        prefer_subtitles: byId('preferSubtitles').checked,
+        prefer_subtitles: overrides.preferSubtitles ?? byId('preferSubtitles').checked,
         whisper_model: byId('whisperModel').value,
         use_gpu: byId('useGpu').checked,
         processing_mode: forceRestart ? 'restart' : 'reuse'
@@ -3287,7 +3337,9 @@ function buildSummarizeConfig(
     }
 
     // 硬字幕直读与输出模式无关：仅转录模式同样能省掉一次 ASR
-    config.ocr_hardsub = byId('ocrHardsub').checked;
+    config.ocr_hardsub = overrides.ocrHardsub ?? byId('ocrHardsub').checked;
+    // 手动框选的区域只对这次提交生效；后端会随任务落盘，重开任务时前端再回填
+    if (overrides.hardsubRegion) config.hardsub_region = overrides.hardsubRegion;
 
     // 平台字幕（B 站 AI 字幕 / 抖音）两条路都要靠凭据，与是否调用大模型无关
     const sessdata = byId('sessdata').value.trim();
@@ -3331,9 +3383,7 @@ async function pollTask(taskId) {
         );
         const task = await readResponse(response, '读取任务状态失败');
         pollErrorCount = 0;
-        currentTaskSourceUrl = typeof task.source_url === 'string'
-            ? task.source_url
-            : currentTaskSourceUrl;
+        syncTaskContext(task);
         syncElapsedTimer(task.elapsed_seconds);
         byId('networkState').textContent = task.step === 6
             ? task.progress_message || '模型正在生成笔记'
@@ -3437,6 +3487,9 @@ function resetTaskView() {
     currentMedia = null;
     currentSourceUrl = '';
     currentTaskSourceUrl = '';
+    currentTaskSourceType = 'url';
+    currentHardsubRegion = null;
+    closeHardsubRegionEditor();
     resetResultPlayer();
     transcriptRows = [];
     activeTranscriptRow = null;
@@ -3463,6 +3516,7 @@ function resetTaskView() {
     updateProgress(0);
     updateStep(0);
     setTaskState('processing', '准备中');
+    updateHardsubRegionButton();
 }
 
 // 结果区标题、复制按钮文案与进度步数都跟着"这一条是字幕稿还是笔记"变
@@ -4018,6 +4072,15 @@ let currentSourceUrl = '';
 // 任务进行中 result 还没落地，currentSourceUrl 仍是空的；这里先记下任务自身的来源，
 // 让预览播放器在转写过程中也能判断「这是不是同一条视频」，从而跟着字幕走。
 let currentTaskSourceUrl = '';
+let currentTaskSourceType = 'url';
+// 当前任务落盘的手动字幕区域（整帧比例）；「调整字幕区域」打开时用它回填。
+let currentHardsubRegion = null;
+// 与后端 hardsub.SUBTITLE_BAND = (0.55, 1.0) 保持一致：默认框住画面下方 45%。
+const DEFAULT_HARDSUB_REGION = { x: 0, y: 0.55, w: 1, h: 0.45 };
+let hardsubRegionState = null;
+let activeRegionVideo = null;
+let hardsubRegionDrag = null;
+let hardsubRegionResizeObserver = null;
 let resultVideoPlayer = null; // dash.js 实例（只给 B 站流用）
 let resultBiliSession = null; // 已解析的预览会话
 let resultBiliResolving = null; // 正在解析的 Promise：连点几行时间轴时只解析一次
@@ -4136,6 +4199,7 @@ function setResultLayout() {
     if (splitter) splitter.hidden = !hasPlayer;
     document.body.classList.toggle('has-result-split', hasPlayer);
     if (hasPlayer) applyResultSplitRatio(resultSplitRatio);
+    updateHardsubRegionButton();
 }
 
 // 有结果时预览不能另起一摊：把预览块挪进结果区左栏，右栏仍是字幕/笔记，
@@ -5137,6 +5201,274 @@ function markLiveTranscriptFinished() {
     if (hint) hint.textContent = `转写完成 · ${liveTranscriptState.rows} 段`;
 }
 
+// ---- 手动字幕区域：在结果区视频上框选 OCR 只读的区域，并用它重跑 ----
+// 区域用整帧比例保存（x/y/w/h），和后端 crop_frame_region 同一套坐标；
+// 视频有黑边时按 object-fit: contain 后的实际内容区换算，框选不会偏。
+function hardsubRegionTargetVideo() {
+    const preview = byId('previewSection');
+    const previewVideo = byId('previewVideo');
+    if (
+        previewIsInResult()
+        && preview && !preview.classList.contains('is-empty')
+        && previewVideo && !previewVideo.hidden && previewVideo.videoWidth > 0
+    ) {
+        return previewVideo;
+    }
+    const panel = byId('resultMediaPanel');
+    const video = byId('resultVideo');
+    if (
+        panel && !panel.hidden && !panel.classList.contains('is-audio')
+        && !panel.classList.contains('is-collapsed')
+        && video && !video.hidden && video.videoWidth > 0
+    ) {
+        return video;
+    }
+    return null;
+}
+
+function updateHardsubRegionButton() {
+    const button = byId('adjustHardsubBtn');
+    if (!button) return;
+    const target = hardsubRegionTargetVideo();
+    button.disabled = !target;
+    button.title = target
+        ? '在画面上框选 OCR 只读的字幕区域，并用它重新生成字幕稿'
+        : '这个任务没有可预览的画面，无法框选字幕区域';
+}
+
+function videoContentRect(video) {
+    if (!video) return null;
+    const rect = video.getBoundingClientRect();
+    const viewWidth = Number(video.videoWidth) || 0;
+    const viewHeight = Number(video.videoHeight) || 0;
+    if (!rect.width || !rect.height || !viewWidth || !viewHeight) return null;
+    // object-fit: contain：元素框里真正显示画面的区域，黑边不算
+    const scale = Math.min(rect.width / viewWidth, rect.height / viewHeight);
+    const width = viewWidth * scale;
+    const height = viewHeight * scale;
+    return {
+        left: rect.left + (rect.width - width) / 2,
+        top: rect.top + (rect.height - height) / 2,
+        width,
+        height,
+    };
+}
+
+function hardsubRegionContentRect() {
+    return videoContentRect(activeRegionVideo);
+}
+
+function clampRegionValue(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+}
+
+function resizeHardsubRegion(base, mode, dx, dy) {
+    const MIN = 0.04;
+    let { x, y, w, h } = base;
+    if (mode === 'move') {
+        x = clampRegionValue(x + dx, 0, 1 - w);
+        y = clampRegionValue(y + dy, 0, 1 - h);
+        return { x, y, w, h };
+    }
+    if (mode.includes('w')) {
+        const right = x + w;
+        x = clampRegionValue(x + dx, 0, right - MIN);
+        w = right - x;
+    }
+    if (mode.includes('e')) {
+        w = clampRegionValue(w + dx, MIN, 1 - x);
+    }
+    if (mode.includes('n')) {
+        const bottom = y + h;
+        y = clampRegionValue(y + dy, 0, bottom - MIN);
+        h = bottom - y;
+    }
+    if (mode.includes('s')) {
+        h = clampRegionValue(h + dy, MIN, 1 - y);
+    }
+    return { x, y, w, h };
+}
+
+function formatRegionPercent(value) {
+    return `${Math.round(value * 100)}%`;
+}
+
+function renderHardsubRegionOverlay() {
+    const editor = byId('hardsubRegionEditor');
+    if (!editor || editor.hidden || !hardsubRegionState) return;
+    const content = hardsubRegionContentRect();
+    if (!content) {
+        closeHardsubRegionEditor();
+        return;
+    }
+    const box = byId('hardsubRegionBox');
+    if (!box) return;
+    const region = hardsubRegionState;
+    box.style.left = `${content.left + region.x * content.width}px`;
+    box.style.top = `${content.top + region.y * content.height}px`;
+    box.style.width = `${Math.max(8, region.w * content.width)}px`;
+    box.style.height = `${Math.max(8, region.h * content.height)}px`;
+    const hint = byId('hardsubRegionHint');
+    if (hint) {
+        hint.textContent = '拖动 / 拉伸框住字幕：横向 '
+            + `${formatRegionPercent(region.x)}–${formatRegionPercent(region.x + region.w)}`
+            + '，纵向 '
+            + `${formatRegionPercent(region.y)}–${formatRegionPercent(region.y + region.h)}`;
+    }
+}
+
+function updateHardsubRegionPlayLabel() {
+    const button = byId('hardsubRegionPlayBtn');
+    if (!button) return;
+    button.textContent = activeRegionVideo && activeRegionVideo.paused ? '播放' : '暂停';
+}
+
+function openHardsubRegionEditor() {
+    const editor = byId('hardsubRegionEditor');
+    if (!editor || !editor.hidden) return;
+    const video = hardsubRegionTargetVideo();
+    if (!video) {
+        showToast('这个任务没有可预览的画面，无法框选字幕区域', 'info');
+        return;
+    }
+    activeRegionVideo = video;
+    hardsubRegionState = currentHardsubRegion
+        ? { ...currentHardsubRegion }
+        : { ...DEFAULT_HARDSUB_REGION };
+    editor.hidden = false;
+    video.pause();
+    updateHardsubRegionPlayLabel();
+    video.addEventListener('play', updateHardsubRegionPlayLabel);
+    video.addEventListener('pause', updateHardsubRegionPlayLabel);
+    if (typeof ResizeObserver === 'function') {
+        hardsubRegionResizeObserver = new ResizeObserver(() => renderHardsubRegionOverlay());
+        hardsubRegionResizeObserver.observe(video);
+    }
+    // 捕获阶段监听滚动：结果区内部的滚动容器也能触发重算
+    window.addEventListener('scroll', renderHardsubRegionOverlay, true);
+    window.addEventListener('resize', renderHardsubRegionOverlay);
+    document.addEventListener('keydown', onHardsubRegionKeydown);
+    video.scrollIntoView({ block: 'center', behavior: 'auto' });
+    window.requestAnimationFrame(renderHardsubRegionOverlay);
+    const box = byId('hardsubRegionBox');
+    if (box) box.focus({ preventScroll: true });
+}
+
+function closeHardsubRegionEditor() {
+    const editor = byId('hardsubRegionEditor');
+    if (editor) editor.hidden = true;
+    hardsubRegionDrag = null;
+    if (hardsubRegionResizeObserver) {
+        hardsubRegionResizeObserver.disconnect();
+        hardsubRegionResizeObserver = null;
+    }
+    window.removeEventListener('scroll', renderHardsubRegionOverlay, true);
+    window.removeEventListener('resize', renderHardsubRegionOverlay);
+    document.removeEventListener('keydown', onHardsubRegionKeydown);
+    if (activeRegionVideo) {
+        activeRegionVideo.removeEventListener('play', updateHardsubRegionPlayLabel);
+        activeRegionVideo.removeEventListener('pause', updateHardsubRegionPlayLabel);
+    }
+    activeRegionVideo = null;
+    hardsubRegionState = null;
+    const box = byId('hardsubRegionBox');
+    if (box) box.classList.remove('is-dragging');
+}
+
+function onHardsubRegionPointerDown(event) {
+    if (event.button !== 0 || !hardsubRegionState) return;
+    const content = hardsubRegionContentRect();
+    if (!content) return;
+    const handle = event.target.closest('[data-region-handle]');
+    hardsubRegionDrag = {
+        mode: handle ? handle.dataset.regionHandle : 'move',
+        startX: event.clientX,
+        startY: event.clientY,
+        region: { ...hardsubRegionState },
+        content,
+    };
+    const box = byId('hardsubRegionBox');
+    if (box) box.classList.add('is-dragging');
+    event.preventDefault();
+    event.stopPropagation();
+}
+
+function onHardsubRegionPointerMove(event) {
+    const drag = hardsubRegionDrag;
+    if (!drag) return;
+    const dx = (event.clientX - drag.startX) / drag.content.width;
+    const dy = (event.clientY - drag.startY) / drag.content.height;
+    hardsubRegionState = resizeHardsubRegion(drag.region, drag.mode, dx, dy);
+    renderHardsubRegionOverlay();
+    event.preventDefault();
+}
+
+function onHardsubRegionPointerUp() {
+    if (!hardsubRegionDrag) return;
+    hardsubRegionDrag = null;
+    const box = byId('hardsubRegionBox');
+    if (box) box.classList.remove('is-dragging');
+}
+
+function onHardsubRegionKeydown(event) {
+    if (!hardsubRegionState) return;
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        closeHardsubRegionEditor();
+    } else if (event.key === 'Enter') {
+        const tag = event.target && event.target.tagName;
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+        event.preventDefault();
+        applyHardsubRegion();
+    }
+}
+
+function roundHardsubRegion(region) {
+    const round = (value) => Math.round(value * 1000) / 1000;
+    return {
+        x: round(region.x),
+        y: round(region.y),
+        w: round(region.w),
+        h: round(region.h),
+    };
+}
+
+function applyHardsubRegion() {
+    if (!hardsubRegionState) return;
+    const region = roundHardsubRegion(hardsubRegionState);
+    currentHardsubRegion = region;
+    closeHardsubRegionEditor();
+    reexecuteWithHardsubRegion(region);
+}
+
+async function reexecuteWithHardsubRegion(region) {
+    if (isSubmitting || isTaskActive) {
+        showToast('已有任务正在处理中', 'info');
+        return;
+    }
+    if (!currentTaskId) {
+        showToast('没有可重新识别的任务', 'info');
+        return;
+    }
+    // 重跑必须回到这条任务的实际来源：输入框里可能已经换成别的链接/文件
+    byId('sourceType').value = currentTaskSourceType === 'url' ? 'url' : 'local';
+    if (currentTaskSourceType === 'url' && currentTaskSourceUrl) {
+        byId('videoUrl').value = currentTaskSourceUrl;
+    }
+    toggleSourceType();
+    updateVideoPlayButton();
+    showToast('正在用新区域重新识别，先生成字幕稿', 'info');
+    await startSummary({
+        resumeCurrent: true,
+        retranscribe: true,
+        transcriptOnly: true,
+        ocrHardsub: true,
+        preferSubtitles: false,
+        hardsubRegion: region,
+        skipBiliPrompt: true,
+    });
+}
+
 // restoreFocus：用户自己点「停止」/ Esc 时把焦点还给播放键；任务换了结果时静默停止。
 // 舞台本身不消失：清空后回到「还没有视频」的样子，播放器与字幕栏继续摆在那里。
 function closeLinkPreview({ restoreFocus = true } = {}) {
@@ -5363,6 +5695,7 @@ function renderPreviewError(message, needLogin = false) {
 function setPreviewStageVisible(visible) {
     const section = byId('previewSection');
     if (section) section.classList.toggle('is-empty', !visible);
+    updateHardsubRegionButton();
 }
 
 // 解析中 / 解析失败时「停止」也要留着：卡住的请求能取消，失败后也能收回舞台
