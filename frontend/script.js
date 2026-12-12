@@ -760,6 +760,7 @@ const GLOBAL_PREF_KEYS = [
     'show_transcript_timeline',
     'screenshot_interval',
     'include_screenshots',
+    'ocr_hardsub',
     'use_gpu',
     'summary_style',
     'reasoning_effort',
@@ -1098,7 +1099,6 @@ function applyPreferencesToForm() {
     // 没存过这一项的旧偏好按「开」处理：默认行为与历史版本一致
     byId('preferSubtitles').checked = prefs.global.prefer_subtitles !== false;
     byId('showTranscriptTimeline').checked = prefs.global.show_transcript_timeline === true;
-    applyPreferSubtitlesHint();
     byId('useGpu').checked = prefs.global.use_gpu === true;
     byId('summaryStyle').value = prefs.global.summary_style;
     // 存过「最大」的旧偏好落到「质量」而不是被判成非法值退回 auto：
@@ -1257,7 +1257,7 @@ function persistGlobals() {
     values.ocr_hardsub = byId('ocrHardsub').checked;
     values.prefer_subtitles = byId('preferSubtitles').checked;
     values.show_transcript_timeline = byId('showTranscriptTimeline').checked;
-    applyPreferSubtitlesHint();
+    applyPipelineHints();
     values.use_gpu = byId('useGpu').checked;
     values.summary_style = byId('summaryStyle').value;
     values.reasoning_effort = byId('reasoningEffort').value;
@@ -1732,6 +1732,8 @@ function applyOutputMode() {
             if (element) element.hidden = transcript;
         });
     resetSubmitLabel();
+    // 输出类型决定第 4 步做不做：只出字幕稿时它整段跳过
+    applyPipelineHints();
 }
 
 let biliHintDebounce = null;
@@ -3192,13 +3194,43 @@ function validationError(message) {
     return null;
 }
 
-// 关掉原生字幕后，流水线第 1 步这次不会执行：压暗它，别让用户以为还在查字幕
-function applyPreferSubtitlesHint() {
-    const enabled = byId('preferSubtitles') ? byId('preferSubtitles').checked : true;
-    ['pipelineSubtitleIndex', 'pipelineSubtitleStep'].forEach((id) => {
+// 流水线概览跟着开关走：这一级这次不会执行，就压暗它，别让用户以为还在跑。
+// 每一步各有自己的状态来源：1=平台字幕开关，2=硬字幕开关，
+// 3=兜底（前面还有来源时退成"待命"，但永远不会被跳过），4=输出类型（只出字幕稿时不调用大模型）。
+function setPipelineStepState(ids, state) {
+    ids.forEach((id) => {
         const element = byId(id);
-        if (element) element.classList.toggle('is-off', !enabled);
+        if (!element) return;
+        element.classList.toggle('is-off', state === 'off');
+        element.classList.toggle('is-standby', state === 'standby');
+        // 序号颜色也跟着状态走：绿＝这一级会执行，蓝（fallback）＝可选 / 兜底
+        if (element.classList.contains('pipeline-index')) {
+            element.classList.toggle('is-on', state === 'on');
+        }
     });
+}
+
+function applyPipelineHints() {
+    const subtitleOn = byId('preferSubtitles') ? byId('preferSubtitles').checked : true;
+    const hardsubOn = byId('ocrHardsub') ? byId('ocrHardsub').checked : false;
+    setPipelineStepState(
+        ['pipelineSubtitleIndex', 'pipelineSubtitleStep'],
+        subtitleOn ? 'on' : 'off'
+    );
+    setPipelineStepState(
+        ['pipelineHardsubIndex', 'pipelineHardsubStep'],
+        hardsubOn ? 'on' : 'off'
+    );
+    // 音频转写是兜底：前面只要还有一个来源在用，它就退成「待命」；
+    // 两个来源都关了它才是这次的主力，绝不能压暗
+    setPipelineStepState(
+        ['pipelineAsrIndex', 'pipelineAsrStep'],
+        (subtitleOn || hardsubOn) ? 'standby' : 'on'
+    );
+    setPipelineStepState(
+        ['pipelineNoteIndex', 'pipelineNoteStep'],
+        isTranscriptMode() ? 'off' : 'on'
+    );
 }
 
 function buildSummarizeConfig(

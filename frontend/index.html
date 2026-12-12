@@ -428,12 +428,12 @@
                         <span class="pipeline-index" id="pipelineSubtitleIndex">1</span>
                         <div id="pipelineSubtitleStep"><strong>原生字幕（可关闭）</strong><small>B 站 AI 字幕 / YouTube 字幕；关掉就直接走 OCR 或语音转写</small></div>
                         <span class="pipeline-arrow" aria-hidden="true">→</span>
-                        <span class="pipeline-index fallback">2</span>
-                        <div><strong>画面硬字幕（可选）</strong><small>勾选后读画面下方字幕；读不到会自动跳过</small></div>
-                        <span class="pipeline-index fallback">3</span>
-                        <div><strong>音频转写兜底</strong><small>无字幕或硬字幕不足时使用本地语音识别</small></div>
-                        <span class="pipeline-index fallback">4</span>
-                        <div><strong>大模型整理（笔记）</strong><small>把转录整理成带时间轴的笔记；只出字幕稿时这一步不调用大模型</small></div>
+                        <span class="pipeline-index fallback" id="pipelineHardsubIndex">2</span>
+                        <div id="pipelineHardsubStep"><strong>画面硬字幕（可选）</strong><small>勾选后读画面下方字幕；读不到会自动跳过</small></div>
+                        <span class="pipeline-index fallback" id="pipelineAsrIndex">3</span>
+                        <div id="pipelineAsrStep"><strong>音频转写兜底</strong><small>无字幕或硬字幕不足时使用本地语音识别</small></div>
+                        <span class="pipeline-index fallback" id="pipelineNoteIndex">4</span>
+                        <div id="pipelineNoteStep"><strong>大模型整理（笔记）</strong><small>把转录整理成带时间轴的笔记；只出字幕稿时这一步不调用大模型</small></div>
                     </div>
                     <label class="field">
                         <span>Whisper 模型</span>
@@ -615,6 +615,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261212-16"></script>
+<script src="script.js?v=20261212-18"></script>
 </body>
 </html>

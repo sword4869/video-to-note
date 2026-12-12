@@ -461,8 +461,12 @@ input[type="checkbox"] {
     font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .pipeline-index.fallback { background: var(--blue-soft); color: var(--blue); }
-/* 关掉「原生字幕」时把第 1 步压暗：让用户一眼看出这条链路这次不走字幕 */
+/* 序号颜色跟着这一步的状态走：绿＝这次会执行，蓝（fallback）＝可选 / 兜底 */
+.pipeline-index.is-on { background: var(--green-soft); color: var(--green); }
+/* 这一级这次不会执行：压暗它，让别人一眼看出链路这次跳过它 */
 .pipeline-note .is-off { opacity: 0.45; }
+/* 「兜底」那级并没有关掉，只是前面有更优先的来源：压得比 off 轻一点 */
+.pipeline-note .is-standby { opacity: 0.7; }
 .pipeline-arrow { display: none; }
 
 .button {

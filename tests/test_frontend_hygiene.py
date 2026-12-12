@@ -515,3 +515,45 @@ def test_empty_preview_stage_is_a_play_button_for_the_url_field() -> None:
     empty = STYLE.split("\n.link-preview-empty {", 1)[1].split("\n}", 1)[0]
     for rule in ("border: 0", "background: transparent", "cursor: pointer"):
         assert rule in empty, f"占位按钮的默认外观没抹干净：缺 {rule}"
+
+
+def test_every_global_preference_survives_a_reload() -> None:
+    """``GLOBAL_PREF_KEYS`` 是 ``mergePrefs`` 的放行名单：漏一个键，界面上勾完刷新就回默认。
+
+    「识别画面硬字幕」就是这么丢的——值确实写进了 localStorage，读回来时被这份名单
+    筛掉，于是刷新后既没勾上，启动时那次回写还把存档里的 true 顺手覆盖成 false。
+    新增全局偏好时这张名单和 ``defaultPrefs().global`` 必须同时长，用源码结构钉住。
+    """
+    allowed = set(
+        re.findall(
+            r"'([a-z_]+)'",
+            SCRIPT.split("const GLOBAL_PREF_KEYS = [", 1)[1].split("];", 1)[0],
+        )
+    )
+    defaults = SCRIPT.split("        global: {", 1)[1].split("\n        },", 1)[0]
+    declared = set(re.findall(r"\n            ([a-z_]+):", defaults))
+    assert declared, "没解析到 defaultPrefs().global"
+    assert declared <= allowed, f"这些偏好刷新后会被丢掉：{sorted(declared - allowed)}"
+
+
+def test_recognition_pipeline_strip_follows_every_switch() -> None:
+    """识别设置顶部那条流水线要每一步都有自己的状态。
+
+    用户拿它当「这次到底走哪条路」的说明：第一版只有第 1 步会跟着
+    「使用平台原生字幕」变灰，「识别画面硬字幕」勾来勾去那一步纹丝不动，
+    看着像没生效。四步各挂一个来源（两个开关 + 兜底 + 输出类型），
+    少接一处就又退回同一种误导。
+    """
+    for element_id in (
+        "pipelineSubtitleIndex", "pipelineSubtitleStep",
+        "pipelineHardsubIndex", "pipelineHardsubStep",
+        "pipelineAsrIndex", "pipelineAsrStep",
+        "pipelineNoteIndex", "pipelineNoteStep",
+    ):
+        assert f'id="{element_id}"' in PAGE, f"流水线没有 {element_id}，这一步不会跟着开关变"
+        assert f"'{element_id}'" in SCRIPT, f"{element_id} 没接到状态函数上"
+    body = SCRIPT.split("function applyPipelineHints(", 1)[1].split("\n}\n", 1)[0]
+    for source in ("preferSubtitles", "ocrHardsub", "isTranscriptMode()"):
+        assert source in body, f"applyPipelineHints 没读 {source}"
+    # 两种弱化分开：完全不走的那级用 is-off，只是退居兜底的用更轻的 is-standby
+    assert ".pipeline-note .is-off" in STYLE and ".pipeline-note .is-standby" in STYLE
