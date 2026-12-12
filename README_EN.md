@@ -72,7 +72,7 @@ No Python or development setup is required. Download `VideoToNo-1.4.8-portable.e
 
 1. Download and double-click the exe;
 2. Wait for the local page to open in your browser;
-3. Paste a video URL or upload a local file — for a finished note, enter a provider, model, and API key first; **for a timestamped transcript only, choose "Transcript only" and enter nothing**;
+3. Paste a video URL or upload a local file — for a finished note, enter a provider, model, and API key first; **for a timestamped transcript only, pick "Transcript only" under Settings → Output & appearance and enter nothing**;
 4. Generate and review the note or the transcript.
 
 The portable build starts the local service and stays in the system tray. The first Whisper / paraformer transcription offers to download a model; you can also follow the "手动导入模型" guide and place the files yourself. Tasks, transcripts, screenshots, and notes are stored under `workspace/` next to the exe by default.
@@ -113,13 +113,13 @@ LLM-generated timestamped Markdown note
 
 After starting the app:
 
-1. Choose the output type: **Note** (needs an API key) or **Transcript only** (a timestamped transcript and nothing else — no LLM is called, **no API key needed**, and the note-style and screenshot settings collapse);
+1. Choose the output type: **Note** (needs an API key) or **Transcript only** (a timestamped transcript and nothing else — no LLM is called, **no API key needed**, and the note-style and screenshot settings collapse); it lives with **Processing mode** and **Theme** under **Settings → Output & appearance** at the right end of the input row, so the home page is a single bar (source type, link, library, submit, then the history and settings icons);
 2. For notes, pick a model profile and enter an API key: DeepSeek / OpenAI / GLM / Qwen / Kimi each remember their own model, and custom OpenAI-compatible endpoints can be saved as several named profiles — switching profiles never overwrites another one's settings;
 3. Choose a note style, reasoning effort, and Whisper model;
 4. Paste a video URL or upload a local file;
 5. Preview, copy, or download the result. A transcript stays in the *Recent tasks* panel behind the **History** button in the header (tagged *Transcript*) for later review and download, and "Write notes from this transcript" switches it to the note route without re-running the transcription.
 
-Profiles, recognition settings and the theme are non-sensitive and are remembered automatically in your local browser. An API key stays in the current page only, and is lost on refresh until you press **Save to this machine**; that writes it to `workspace/llm_keys.json`, encrypted with Windows' built-in DPAPI (a copy of the file on another machine or Windows account cannot be decrypted) — other platforms store it in plaintext and the interface says so. **A saved key is bound to its endpoint address**: it is only reused when the target address matches, never sent to another gateway. QR-login Bilibili cookies still live only in the local process unless you explicitly save them; do not share those workspace files.
+Profiles, output type, recognition settings and the theme are non-sensitive and are remembered automatically in your local browser. An API key stays in the current page only, and is lost on refresh until you press **Save to this machine**; that writes it to `workspace/llm_keys.json`, encrypted with Windows' built-in DPAPI (a copy of the file on another machine or Windows account cannot be decrypted) — other platforms store it in plaintext and the interface says so. **A saved key is bound to its endpoint address**: it is only reused when the target address matches, never sent to another gateway. QR-login Bilibili cookies still live only in the local process unless you explicitly save them; do not share those workspace files.
 
 <details>
 <summary>🧑‍💻 Source use and building (developers)</summary>
@@ -213,7 +213,7 @@ Edit `C:\Users\<you>\.workbuddy-ai\mcp.json` (older builds may use `C:\Users\<yo
 }
 ```
 
-After saving, open WorkBuddy's **Connectors** page: `video-to-note` shows up under the custom-connector entry in the top-right corner, and you must click **Trust** once before it actually loads. Then ask "use video-to-note to transcribe this video". If the port is not 8000, use the real one — the in-app **Connect an agent (MCP)** card's **Copy JSON config** button generates exactly this block (minus `description`).
+After saving, open WorkBuddy's **Connectors** page: `video-to-note` shows up under the custom-connector entry in the top-right corner, and you must click **Trust** once before it actually loads. Then ask "use video-to-note to transcribe this video". If the port is not 8000, use the real one — the **Copy JSON config** button under **Settings → MCP access** generates exactly this block (minus `description`).
 
 > MCP talks to a service that is **already running**, so start VideoToNo first for this route; the Skill route starts it for you. Either way tasks run on this machine and land in the same `workspace/`.
 

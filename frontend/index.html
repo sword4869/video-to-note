@@ -23,139 +23,80 @@
 <body>
 <div class="app-shell">
     <main class="workspace">
-        <header class="workspace-header">
-            <div class="header-actions">
-                <span id="serviceState" class="service-state" title="本程序在自己电脑上开的一个地址，网页界面靠它跟程序说话。跟模型的 API Key 没有关系，这里不用填任何东西。">本机服务</span>
-                <div id="themeControl" class="theme-control" role="group" aria-label="界面主题">
-                    <button type="button" data-theme-option="light" aria-pressed="false" title="亮色主题">
-                        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>
-                        <span>亮色</span>
-                    </button>
-                    <button type="button" data-theme-option="system" aria-pressed="false" title="跟随系统外观">
-                        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/><path d="M5.5 14h5"/></svg>
-                        <span>自动</span>
-                    </button>
-                    <button type="button" data-theme-option="dark" aria-pressed="false" title="暗色主题">
-                        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M13 9.5A5.8 5.8 0 0 1 6.5 3a5.8 5.8 0 1 0 6.5 6.5Z"/></svg>
-                        <span>暗色</span>
-                    </button>
-                </div>
-                <!-- 历史任务从首页常驻区块收进这个按钮：点开才浮出面板，不再占着正文高度 -->
-                <button id="recentTasksToggle" class="history-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="recentTasksPanel" title="查看历史任务">
-                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.6"/></svg>
-                    <span>历史</span>
-                    <span id="recentTasksCount" class="history-count" hidden>0</span>
-                </button>
-                <button id="settingsBtn" class="settings-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settingsModal" title="打开设置：模型、识别、B 站凭据、MCP 接入">
-                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 5h12M2 11h12"/><circle cx="6" cy="5" r="1.7"/><circle cx="10.5" cy="11" r="1.7"/></svg>
-                    <span>设置</span>
-                </button>
-            </div>
-        </header>
-
+        <!-- 首页只有一条横栏：来源类型、链接、收藏夹、提交，右端是历史与设置两个图标。
+             主题 / 输出类型 / 处理方式这些一次定完的开关都收在「设置」里 -->
         <section class="source-panel" aria-labelledby="sourceTitle">
-            <div class="section-heading">
-                <div>
-                    <span class="section-kicker">输入</span>
-                    <h3 id="sourceTitle">选择视频来源</h3>
-                </div>
-                <div class="heading-controls">
-                    <fieldset class="mode-control">
-                        <legend class="sr-only">输出类型</legend>
-                        <label>
-                            <input type="radio" name="outputMode" value="note" checked>
-                            <span>生成笔记</span>
-                        </label>
-                        <label>
-                            <input type="radio" name="outputMode" value="transcript">
-                            <span>仅转录字幕</span>
-                        </label>
-                    </fieldset>
-                    <fieldset class="mode-control">
-                        <legend class="sr-only">处理方式</legend>
-                        <label>
-                            <input type="radio" name="processingMode" value="reuse">
-                            <span>复用转录</span>
-                        </label>
-                        <label>
-                            <input type="radio" name="processingMode" value="restart" checked>
-                            <span>从头处理</span>
-                        </label>
-                    </fieldset>
-                </div>
-            </div>
-
-            <div class="source-layout">
-                <div class="source-main">
-                    <div class="source-controls">
-                        <label class="field source-type-field">
-                            <span class="sr-only">来源类型</span>
-                            <select id="sourceType">
-                                <option value="url">视频链接</option>
-                                <option value="local">本地文件</option>
-                                <option value="subtitle">字幕文件</option>
-                            </select>
-                        </label>
-                        <div id="urlField" class="field source-input-field url-field">
-                            <label class="sr-only" for="videoUrl">视频链接</label>
-                            <input type="url" id="videoUrl" placeholder="粘贴 B 站或抖音视频链接，也支持分享文本" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="linkHistoryPanel" aria-haspopup="listbox">
-                            <!-- 链接里的视频可以直接在页面里看：不占正文、不偷偷联网，点它才解析 -->
-                            <button id="videoPlayBtn" class="url-play-btn" type="button" hidden title="在页面里播放该链接的视频" aria-label="在页面里播放该链接的视频">
-                                <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5.6 3.3v9.4c0 .5.54.8.96.54l7.1-4.7a.63.63 0 0 0 0-1.06l-7.1-4.7a.63.63 0 0 0-.96.52Z"/></svg>
-                            </button>
-                            <!-- 浏览器自带的自动填充气泡宽度封顶（Chromium 里 456px）且单行省略，
-                                 长 BV 链接永远看不全：这里自己画一条「最近链接」，宽度跟输入框对齐 -->
-                            <div id="linkHistoryPanel" class="url-history" role="listbox" aria-label="最近使用的链接" hidden></div>
-                        </div>
-                        <label id="fileField" class="file-picker" hidden>
-                            <input type="file" id="localFile" accept="video/*,audio/*">
-                            <span id="filePickerLabel">选择媒体文件</span>
-                        </label>
-                        <button id="biliLibraryBtn" class="button secondary bili-library-button" type="button" title="从 B 站收藏夹或稍后再看里挑一个视频，选中即填入链接并预览">
-                            <span class="bili-library-mark" aria-hidden="true">B</span>
-                            <span>收藏夹</span>
+            <!-- 这一块就是一行输入：标题只留给读屏，不再用「输入 / 选择视频来源」占正文高度 -->
+            <h2 id="sourceTitle" class="sr-only">选择视频来源</h2>
+            <div class="source-main">
+                <div class="source-controls">
+                    <label class="field source-type-field">
+                        <span class="sr-only">来源类型</span>
+                        <select id="sourceType">
+                            <option value="url">视频链接</option>
+                            <option value="local">本地文件</option>
+                            <option value="subtitle">字幕文件</option>
+                        </select>
+                    </label>
+                    <div id="urlField" class="field source-input-field url-field">
+                        <label class="sr-only" for="videoUrl">视频链接</label>
+                        <input type="url" id="videoUrl" placeholder="粘贴 B 站或抖音视频链接，也支持分享文本" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="linkHistoryPanel" aria-haspopup="listbox">
+                        <!-- 链接里的视频可以直接在页面里看：不占正文、不偷偷联网，点它才解析 -->
+                        <button id="videoPlayBtn" class="url-play-btn" type="button" hidden title="在页面里播放该链接的视频" aria-label="在页面里播放该链接的视频">
+                            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5.6 3.3v9.4c0 .5.54.8.96.54l7.1-4.7a.63.63 0 0 0 0-1.06l-7.1-4.7a.63.63 0 0 0-.96.52Z"/></svg>
                         </button>
-                        <button id="submitBtn" class="button primary submit-button" type="button">
-                            <span class="button-spinner" aria-hidden="true"></span>
-                            <span class="btn-text">开始生成</span>
+                        <!-- 浏览器自带的自动填充气泡宽度封顶（Chromium 里 456px）且单行省略，
+                             长 BV 链接永远看不全：这里自己画一条「最近链接」，宽度跟输入框对齐 -->
+                        <div id="linkHistoryPanel" class="url-history" role="listbox" aria-label="最近使用的链接" hidden></div>
+                    </div>
+                    <label id="fileField" class="file-picker" hidden>
+                        <input type="file" id="localFile" accept="video/*,audio/*">
+                        <span id="filePickerLabel">选择媒体文件</span>
+                    </label>
+                    <button id="biliLibraryBtn" class="button secondary bili-library-button" type="button" title="从 B 站收藏夹或稍后再看里挑一个视频，选中即填入链接并预览">
+                        <span class="bili-library-mark" aria-hidden="true">B</span>
+                        <span>收藏夹</span>
+                    </button>
+                    <button id="submitBtn" class="button primary submit-button" type="button">
+                        <span class="button-spinner" aria-hidden="true"></span>
+                        <span class="btn-text">开始生成</span>
+                    </button>
+                    <!-- 历史与设置从页头收进这一行：只留图标，名字挂 title / aria-label -->
+                    <div class="source-tools">
+                        <button id="recentTasksToggle" class="history-button icon-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="recentTasksPanel" title="查看历史任务" aria-label="查看历史任务">
+                            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.6"/></svg>
+                            <span id="recentTasksCount" class="history-count" hidden>0</span>
+                        </button>
+                        <button id="settingsBtn" class="settings-button icon-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settingsModal" title="打开设置：输出与外观、模型、识别、B 站凭据、MCP 接入" aria-label="设置">
+                            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 5h12M2 11h12"/><circle cx="6" cy="5" r="1.7"/><circle cx="10.5" cy="11" r="1.7"/></svg>
                         </button>
                     </div>
-                    <div id="biliPagesPanel" class="bili-pages-panel" hidden>
-                        <div class="bili-pages-head">
-                            <div class="bili-pages-titles">
-                                <strong id="biliPagesSummary"></strong>
-                                <small>默认不勾选，请勾出要转写的分 P（链接带 ?p=N 时已预勾那一个）</small>
-                            </div>
-                            <div class="bili-pages-actions">
-                                <button id="biliPagesAllBtn" class="button ghost compact-button" type="button">全选</button>
-                                <button id="biliPagesNoneBtn" class="button ghost compact-button" type="button">全不选</button>
-                                <button id="biliPagesInvertBtn" class="button ghost compact-button" type="button">反选</button>
-                            </div>
+                </div>
+                <div id="biliPagesPanel" class="bili-pages-panel" hidden>
+                    <div class="bili-pages-head">
+                        <div class="bili-pages-titles">
+                            <strong id="biliPagesSummary"></strong>
+                            <small>默认不勾选，请勾出要转写的分 P（链接带 ?p=N 时已预勾那一个）</small>
                         </div>
-                        <div id="biliPagesList" class="bili-pages-list" role="group" aria-label="勾选要转写的分 P"></div>
-                    </div>
-                    <div id="biliHint" class="hint-bar" hidden>
-                        <div class="hint-text">
-                            <strong id="biliHintTitle">检测到 B 站链接</strong>
-                            <span id="biliHintDesc">填写访问凭据可优先使用 AI 字幕，无需等待本地转写。</span>
-                        </div>
-                        <div class="hint-actions" id="biliHintActions">
-                            <button id="biliHintScanBtn" class="button secondary" type="button">扫码登录导入</button>
-                            <button id="biliHintManualBtn" class="button ghost" type="button">去填写</button>
-                            <button id="douyinLoginBtn" class="button secondary" type="button" hidden>打开抖音浏览器</button>
-                            <span id="douyinLoginStatus" class="bili-login-status"></span>
-                            <button id="biliHintDismissBtn" class="hint-dismiss" type="button" title="忽略，本次会话不再提醒">✕</button>
+                        <div class="bili-pages-actions">
+                            <button id="biliPagesAllBtn" class="button ghost compact-button" type="button">全选</button>
+                            <button id="biliPagesNoneBtn" class="button ghost compact-button" type="button">全不选</button>
+                            <button id="biliPagesInvertBtn" class="button ghost compact-button" type="button">反选</button>
                         </div>
                     </div>
-                    <div id="mcpHint" class="hint-bar info" hidden>
-                        <div class="hint-text">
-                            <strong>想让 AI 客户端直接帮你转视频？</strong>
-                            <span>点右上角「设置」→「让 agent 接入（MCP）」里就是本机地址，点一下即可复制，WorkBuddy / Cherry Studio / Codex 粘贴就能用。</span>
-                        </div>
-                        <div class="hint-actions">
-                            <button id="mcpHintGoBtn" class="button ghost" type="button">看地址</button>
-                            <button id="mcpHintDismissBtn" class="hint-dismiss" type="button" title="不再提醒">✕</button>
-                        </div>
+                    <div id="biliPagesList" class="bili-pages-list" role="group" aria-label="勾选要转写的分 P"></div>
+                </div>
+                <div id="biliHint" class="hint-bar" hidden>
+                    <div class="hint-text">
+                        <strong id="biliHintTitle">检测到 B 站链接</strong>
+                        <span id="biliHintDesc">填写访问凭据可优先使用 AI 字幕，无需等待本地转写。</span>
+                    </div>
+                    <div class="hint-actions" id="biliHintActions">
+                        <button id="biliHintScanBtn" class="button secondary" type="button">扫码登录导入</button>
+                        <button id="biliHintManualBtn" class="button ghost" type="button">去填写</button>
+                        <button id="douyinLoginBtn" class="button secondary" type="button" hidden>打开抖音浏览器</button>
+                        <span id="douyinLoginStatus" class="bili-login-status"></span>
+                        <button id="biliHintDismissBtn" class="hint-dismiss" type="button" title="忽略，本次会话不再提醒">✕</button>
                     </div>
                 </div>
             </div>
@@ -361,6 +302,7 @@
         <div class="settings-body">
             <nav id="settingsNav" class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
                 <button id="settingsTabModel" class="settings-nav-item" type="button" role="tab" data-settings-tab="model" aria-selected="true" aria-controls="settingsPanelModel" tabindex="0">总结模型</button>
+                <button id="settingsTabOutput" class="settings-nav-item" type="button" role="tab" data-settings-tab="output" aria-selected="false" aria-controls="settingsPanelOutput" tabindex="-1">输出与外观</button>
                 <button id="settingsTabRecognition" class="settings-nav-item" type="button" role="tab" data-settings-tab="recognition" aria-selected="false" aria-controls="settingsPanelRecognition" tabindex="-1">识别设置</button>
                 <button id="settingsTabBili" class="settings-nav-item" type="button" role="tab" data-settings-tab="bili" aria-selected="false" aria-controls="settingsPanelBili" tabindex="-1">B 站账号</button>
                 <button id="settingsTabMcp" class="settings-nav-item" type="button" role="tab" data-settings-tab="mcp" aria-selected="false" aria-controls="settingsPanelMcp" tabindex="-1">MCP 接入</button>
@@ -427,6 +369,58 @@
                         <div class="profile-actions">
                             <button id="customProfileDeleteBtn" class="button ghost compact-button" type="button">删除当前档案</button>
                         </div>
+                    </div>
+                </section>
+                <section id="settingsPanelOutput" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabOutput" data-settings-panel="output" hidden>
+                    <!-- 输出类型 / 处理方式 / 主题原本横在首页顶栏，一次定完就很少再动，
+                         收进设置后首页只剩一行输入 -->
+                    <div class="field">
+                        <span>输出类型</span>
+                        <fieldset class="mode-control">
+                            <legend class="sr-only">输出类型</legend>
+                            <label>
+                                <input type="radio" name="outputMode" value="note" checked>
+                                <span>生成笔记</span>
+                            </label>
+                            <label>
+                                <input type="radio" name="outputMode" value="transcript">
+                                <span>仅转录字幕</span>
+                            </label>
+                        </fieldset>
+                        <small>只出带时间轴的字幕稿时全程不调用大模型、不需要 API Key；要成品笔记才选「生成笔记」。</small>
+                    </div>
+                    <div class="field">
+                        <span>处理方式</span>
+                        <fieldset class="mode-control">
+                            <legend class="sr-only">处理方式</legend>
+                            <label>
+                                <input type="radio" name="processingMode" value="reuse">
+                                <span>复用转录</span>
+                            </label>
+                            <label>
+                                <input type="radio" name="processingMode" value="restart" checked>
+                                <span>从头处理</span>
+                            </label>
+                        </fieldset>
+                        <small>这条视频已经跑过时，「复用转录」跳过下载与转写，只重跑大模型整理；「从头处理」完整重来。</small>
+                    </div>
+                    <div class="field">
+                        <span>界面主题</span>
+                        <div id="themeControl" class="theme-control" role="group" aria-label="界面主题">
+                            <button type="button" data-theme-option="light" aria-pressed="false" title="亮色主题">
+                                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>
+                                <span>亮色</span>
+                            </button>
+                            <button type="button" data-theme-option="system" aria-pressed="false" title="跟随系统外观">
+                                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/><path d="M5.5 14h5"/></svg>
+                                <span>自动</span>
+                            </button>
+                            <button type="button" data-theme-option="dark" aria-pressed="false" title="暗色主题">
+                                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M13 9.5A5.8 5.8 0 0 1 6.5 3a5.8 5.8 0 1 0 6.5 6.5Z"/></svg>
+                                <span>暗色</span>
+                            </button>
+                        </div>
+                        <small>改完立即生效，也记在本机浏览器里；「自动」跟随系统外观。</small>
                     </div>
                 </section>
                 <section id="settingsPanelRecognition" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabRecognition" data-settings-panel="recognition" hidden>
@@ -529,7 +523,7 @@
             </div>
         </div>
         <footer class="settings-foot">
-            <p>模型选择、识别参数和主题改动即自动记住（仅本机浏览器）；API Key 不写入浏览器，只保留在当前页面内存中。</p>
+            <p>输出类型、模型选择、识别参数和主题改动即自动记住（仅本机浏览器）；API Key 不写入浏览器，只保留在当前页面内存中。</p>
             <button id="resetConfigBtn" class="button ghost compact-button" type="button">恢复默认</button>
         </footer>
     </div>
@@ -621,6 +615,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261212-12"></script>
+<script src="script.js?v=20261212-15"></script>
 </body>
 </html>

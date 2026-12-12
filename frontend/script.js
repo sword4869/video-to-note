@@ -169,7 +169,6 @@ document.addEventListener('DOMContentLoaded', () => {
     safeStep(initPreferences, '读取偏好设置');
     safeStep(bindEvents, '绑定页面事件');
     safeStep(toggleSourceType, '初始化来源切换');
-    safeStep(applyServiceState, '显示本机服务地址');
     safeStep(applyMcpAccess, '初始化 MCP 接入信息');
     loadAppVersion();
     refreshBiliSavedState();
@@ -184,15 +183,6 @@ function safeStep(action, label) {
         action();
     } catch (error) {
         console.error(`[VideoToNo] ${label} 初始化失败：`, error);
-    }
-}
-
-function applyServiceState() {
-    // 地址由页面自己填：静态 HTML 里写死 localhost:8000 会在第二个实例（8001 起）上说谎，
-    // 而 location 在页面加载时就已知，不用等健康检查回来。
-    const element = byId('serviceState');
-    if (element && window.location.host) {
-        element.textContent = `本机服务 · ${window.location.host}`;
     }
 }
 
@@ -232,25 +222,15 @@ function applyMcpAccess(mcpSse) {
     if (url) url.textContent = mcpSseUrl();
     const unavailable = byId('mcpUnavailable');
     if (unavailable) unavailable.hidden = mcpSse !== false;
-    // 芯片和提示条都要等后端确认 MCP 真挂上了才出现，否则等于承诺一个连不通的地址
+    // 芯片要等后端确认 MCP 真挂上了才出现，否则等于承诺一个连不通的地址
     const chip = byId('mcpStatusChip');
     if (chip) chip.hidden = mcpSse !== true;
-    const hint = byId('mcpHint');
-    if (hint) hint.hidden = !(mcpSse === true && !prefs.ui.mcp_hint_seen);
 }
 
 function revealMcpAccess() {
     openSettingsModal('mcp');
     const copyButton = byId('copyMcpUrlBtn');
     if (copyButton) copyButton.focus();
-    dismissMcpHint();
-}
-
-function dismissMcpHint() {
-    prefs.ui.mcp_hint_seen = true;
-    persistPrefs();
-    const hint = byId('mcpHint');
-    if (hint) hint.hidden = true;
 }
 
 async function copyTextToClipboard(text, successLabel) {
@@ -385,8 +365,6 @@ function bindEvents() {
     bindListener('copyMcpConfigBtn', 'click', () =>
         copyTextToClipboard(mcpJsonConfig(), 'MCP 配置已复制，到客户端粘贴导入即可'));
     bindListener('mcpStatusChip', 'click', revealMcpAccess);
-    bindListener('mcpHintGoBtn', 'click', revealMcpAccess);
-    bindListener('mcpHintDismissBtn', 'click', dismissMcpHint);
     bindListener('sourceType', 'change', () => {
         toggleSourceType();
         resetSubmitLabel();
@@ -579,7 +557,11 @@ function updateRecentTasksBadge(tasks) {
         badge.hidden = count === 0;
     }
     const toggle = byId('recentTasksToggle');
-    if (toggle) toggle.title = count ? `查看历史任务（${count}）` : '查看历史任务';
+    if (toggle) {
+        toggle.title = count ? `查看历史任务（${count}）` : '查看历史任务';
+        // 按钮只剩一个图标，数量必须进无障碍名字，否则读屏只听到「历史」
+        toggle.setAttribute('aria-label', toggle.title);
+    }
     const empty = byId('recentTasksEmpty');
     if (empty) empty.hidden = count > 0;
 }
@@ -811,7 +793,7 @@ function defaultPrefs() {
             processing_mode: 'restart',
             output_mode: 'note'
         },
-        ui: { theme: 'system', mcp_hint_seen: false, result_split: 52, preview_split: 62 },
+        ui: { theme: 'system', result_split: 52, preview_split: 62 },
         update: { ignored_version: '' },
         // 最近提交成功 / 粘贴过的链接：浏览器的自动填充气泡宽度封顶（Chromium 456px）且单行省略，
         // 长 BV 链接永远看不全，这里自己存一份，给输入框画一条能看全的历史下拉。
@@ -996,7 +978,6 @@ function mergePrefs(stored) {
         }
     }
     if (stored.ui && typeof stored.ui.theme === 'string') next.ui.theme = stored.ui.theme;
-    if (stored.ui && stored.ui.mcp_hint_seen === true) next.ui.mcp_hint_seen = true;
     // 结果区分栏比例：只在真正拖动过之后才会存，值越界（旧版本或手改）就退回默认
     if (stored.ui && Number.isFinite(Number(stored.ui.result_split))) {
         const ratio = Number(stored.ui.result_split);
@@ -1142,9 +1123,10 @@ function applyPreferencesToForm() {
 }
 
 // ---- 设置弹窗 ----
-// 配置不再占正文侧栏：入口只有页头「设置」按钮，弹窗中置、按四类分标签。
+// 配置不再占正文侧栏：入口只有页头「设置」按钮，弹窗中置、按五类分标签。
 // Esc / 点遮罩 / 右上角 × 都能关；打开期间正文 inert，Tab 只在弹窗里走。
-const SETTINGS_TABS = ['model', 'recognition', 'bili', 'mcp'];
+// 输出类型、处理方式与主题也在这个弹窗里（首页只留一行输入）。
+const SETTINGS_TABS = ['model', 'output', 'recognition', 'bili', 'mcp'];
 
 function activeSettingsTab() {
     const active = document.querySelector('#settingsNav [data-settings-tab][aria-selected="true"]');
@@ -1332,7 +1314,7 @@ function persistProfileFormAndKeyStatus() {
 }
 
 function resetPreferences() {
-    const message = '将把模型档案选择、识别参数和主题恢复为默认值。\n\n'
+    const message = '将把模型档案选择、输出类型、识别参数和主题恢复为默认值。\n\n'
         + '只影响当前浏览器的界面偏好，不会清除本机已保存的 API Key。确定继续吗？';
     if (!window.confirm(message)) return;
     try {

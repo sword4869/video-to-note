@@ -190,7 +190,7 @@ def test_settings_are_one_centered_dialog_with_tabs() -> None:
     assert 'id="settingsModal"' in PAGE
     assert 'id="settingsCloseBtn"' in PAGE
     assert 'role="dialog"' in PAGE and 'aria-modal="true"' in PAGE
-    for tab in ("model", "recognition", "bili", "mcp"):
+    for tab in ("model", "output", "recognition", "bili", "mcp"):
         assert f'data-settings-tab="{tab}"' in PAGE, f"缺少分类标签 {tab}"
         assert f'data-settings-panel="{tab}"' in PAGE, f"缺少 {tab} 面板"
     shell_rule = STYLE.split("\n.app-shell {", 1)[1].split("\n}", 1)[0]
@@ -210,6 +210,77 @@ def test_settings_are_one_centered_dialog_with_tabs() -> None:
     # 导入字幕时识别类没有意义：藏的是标签，不是面板内容，免得开出一个空分类
     assert "recognitionTab.hidden = isSubtitle;" in SCRIPT
     assert "activeSettingsTab() === 'recognition'" in SCRIPT
+
+
+def test_home_page_is_one_input_row_and_the_rest_lives_in_settings() -> None:
+    """首页只剩一条横栏：来源类型、链接、收藏夹、提交，行尾是历史与设置。
+
+    用户的反馈是「这些完全可以收进一行里」，第二步是「历史和设置也可以收进 url 栏」：
+    页头整块不存在了，两个入口变成行尾的图标键，名字交给 title / aria-label，
+    历史数量要进无障碍名字，否则读屏只听到「历史」。
+    正文不再写「输入 / 选择视频来源」，服务地址（第二个实例上会说谎的静态文本）也删掉；
+    但 ``id="sourceTitle"`` 要留着——区块的 ``aria-labelledby`` 指着它，所以降级成 sr-only。
+    """
+    assert '<header class="workspace-header"' not in PAGE, "页头又回来了"
+    assert 'id="serviceState"' not in PAGE, "服务地址节点又回来了"
+    assert "本机服务 · " not in PAGE, "写死了服务地址；第二个实例（8001 起）会显示错的"
+    assert '<span class="section-kicker">输入</span>' not in PAGE, "「输入」小标还在"
+    assert "选择视频来源</h3>" not in PAGE, "「选择视频来源」标题还在"
+    assert 'id="sourceTitle" class="sr-only"' in PAGE, "输入区标题该只留给读屏"
+
+    source = PAGE.split('class="source-panel"', 1)[1].split("</section>", 1)[0]
+    for markup in ('name="outputMode"', 'name="processingMode"', 'id="themeControl"'):
+        assert markup not in source, f"首页输入区还横着 {markup}"
+    # 历史和设置住在输入行里，并且只剩图标键
+    row = source.split('class="source-controls"', 1)[1]
+    for markup in ('id="recentTasksToggle"', 'id="settingsBtn"'):
+        assert markup in row, f"{markup} 不在输入行里"
+    assert 'class="history-button icon-button"' in row
+    assert 'class="settings-button icon-button"' in row
+    assert 'aria-label="查看历史任务"' in row, "图标键没有可读名字"
+    assert 'aria-label="设置"' in row, "图标键没有可读名字"
+    assert "toggle.setAttribute('aria-label', toggle.title);" in SCRIPT, (
+        "历史数量没进无障碍名字"
+    )
+
+    panel = PAGE.split('data-settings-panel="output"', 1)[1].split("</section>", 1)[0]
+    for markup in ('name="outputMode"', 'name="processingMode"', 'id="themeControl"'):
+        assert markup in panel, f"设置「输出与外观」里缺 {markup}"
+
+    assert "applyServiceState" not in SCRIPT, "JS 还在写已经删掉的服务地址节点"
+
+
+def test_app_fills_the_window_instead_of_floating_on_a_grey_page() -> None:
+    """用户反馈「并没有占满整个页面」：内容原来浮在一圈灰边里，窗口再高下面就空一截。
+
+    现在页面是一整块应用：顶栏通栏贴顶，结果区吃掉剩余高度、两栏各自内部滚动，
+    单栏（纯字幕稿/纯音频）时正文自己滚，不再把卡片顶出窗口。
+    """
+    workspace = STYLE.split("\n.workspace {", 1)[1].split("\n}", 1)[0]
+    for rule in ("height: 100vh", "overflow: hidden", "display: flex"):
+        assert rule in workspace, f"整页没撑满窗口：缺 {rule}"
+    source = STYLE.split("\n.source-panel {", 1)[1].split("\n}", 1)[0]
+    assert "padding: 12px 16px" in source, "顶栏又变成带外边距的卡片了"
+    assert "border-bottom: 1px solid var(--border)" in source, "顶栏和内容之间没分隔线"
+    split = STYLE.split("\n.result-body.is-split {", 1)[1].split("\n}", 1)[0]
+    assert "flex: 1 1 auto" in split and "align-items: stretch" in split, "分栏没吃掉剩余高度"
+    markdown = STYLE.split("\n.result-body.is-split > .markdown-body {", 1)[1].split("\n}", 1)[0]
+    assert "height: auto" in markdown and "overflow-y: auto" in markdown, "字幕栏又长回 64vh 就停"
+    single = STYLE.split("\n.result-body.is-single {", 1)[1].split("\n}", 1)[0]
+    assert "flex: 1 1 auto" in single and "overflow-y: auto" in single, "单栏内容会把卡片顶出窗口"
+
+
+def test_mcp_hint_bar_is_gone_and_settings_is_the_only_entry() -> None:
+    """首页那条灰色「想让 AI 客户端直接帮你转视频」提示条已经删掉。
+
+    删干净：节点、绑定的两个按钮、偏好里的 mcp_hint_seen 都不该再出现；
+    入口只留「设置 → MCP 接入」（服务真挂上时那里还有一颗芯片）。
+    """
+    assert "mcpHint" not in PAGE, "MCP 提示条又回到首页了"
+    assert "mcpHint" not in SCRIPT, "JS 还在操作已经删掉的提示条"
+    assert "mcp_hint_seen" not in SCRIPT, "偏好里还留着提示条的存档位"
+    assert 'data-settings-tab="mcp"' in PAGE
+    assert "function revealMcpAccess(" in SCRIPT
 
 
 def _builtin_providers() -> dict[str, dict[str, str]]:

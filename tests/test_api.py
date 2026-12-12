@@ -137,7 +137,9 @@ def test_health_and_frontend_are_served() -> None:
     assert "VideoToNo" in page.text
     assert 'id="mcpSseUrl"' in page.text
     assert 'id="mcpStatusChip" class="mcp-chip" type="button" hidden' in page.text
-    assert 'id="mcpHint" class="hint-bar info" hidden' in page.text
+    # 首页那条「想让 AI 客户端直接帮你转视频」的 MCP 提示条已经删掉：入口只留在设置里
+    assert 'id="mcpHint"' not in page.text
+    assert 'id="mcpHintGoBtn"' not in page.text
     assert 'id="copyMcpConfigBtn"' in page.text
     assert 'id="mcpUnavailable" class="mcp-note" hidden' in page.text
     assert "cdn.jsdelivr.net" not in page.text
