@@ -5,9 +5,8 @@
 
 设计取舍：
 
-- **按视频长短选采样密度**：硬字幕一句可能只挂半秒，固定 2 秒一采样会整句漏掉；
-  默认 0.5 秒一采样，长视频再用总帧数预算（约 1200 帧）逐步放宽到最长 2 秒，
-  让短视频尽量不漏字、长视频不把 OCR 拖到不可用；
+- **固定 0.5 秒采样**：硬字幕一句可能只挂半秒，2 秒一采样会整句漏掉；现在短视频
+  和长视频都按 0.5 秒取帧，优先保证不漏字，耗时随视频时长线性增长；
 - **只裁底部字幕带**：检测框少一大半，单帧耗时从整屏的约 1 秒降到约 0.4 秒，
   也顺手排除了画面中部的水印/角标；
 - **相邻相似即合并**：字幕有淡入淡出和断句变化，靠文本相似度（而非完全相等）
@@ -28,12 +27,9 @@ import numpy as np
 from .ocr import RapidOcrEngine, engine as default_engine
 from .transcript import TranscriptSegment
 
-DEFAULT_INTERVAL_SECONDS = 2.0
-# 采样密度按视频时长自适应：短视频 0.5 秒一帧（硬字幕可能只挂半秒），
-# 总帧数控制在 TARGET_SAMPLE_FRAMES 附近，长视频最粗退到 2 秒（与旧行为一致）。
+DEFAULT_INTERVAL_SECONDS = 2.0  # 底层/测试的兜底值；OCR 流水线固定传 0.5
+# 硬字幕可能只挂半秒：流水线统一 0.5 秒一帧，长视频也一样（先保证不漏字）。
 FINE_INTERVAL_SECONDS = 0.5
-MAX_INTERVAL_SECONDS = 2.0
-TARGET_SAMPLE_FRAMES = 1200
 # 字幕带：底部 35%。竖屏视频字幕同样在下方，比例通用。
 SUBTITLE_BAND = (0.65, 1.0)
 MIN_BAND_HEIGHT = 40
@@ -69,14 +65,8 @@ class HardSubResult:
 
 
 def sample_interval_for(duration: float) -> float:
-    """按视频时长选采样间隔：短视频细扫，长视频用总帧数预算兜住耗时。"""
-    duration = float(duration or 0.0)
-    if duration <= 0:
-        return DEFAULT_INTERVAL_SECONDS
-    return min(
-        MAX_INTERVAL_SECONDS,
-        max(FINE_INTERVAL_SECONDS, duration / TARGET_SAMPLE_FRAMES),
-    )
+    """OCR 采样间隔固定 0.5 秒：短视频、长视频一视同仁，优先不漏短字幕。"""
+    return FINE_INTERVAL_SECONDS
 
 
 def probe_duration(video_path: Path) -> float:

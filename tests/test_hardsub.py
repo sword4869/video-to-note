@@ -60,15 +60,14 @@ def test_merge_samples_splits_short_repeated_words() -> None:
     assert [segment.text for segment in merged] == ["好", "谢谢"]
 
 
-def test_sample_interval_favors_fine_sampling_for_short_videos() -> None:
-    """硬字幕一句可能只挂半秒：短视频 0.5 秒一帧，长视频用帧数预算放宽到最多 2 秒。"""
+def test_sample_interval_is_fixed_for_all_durations() -> None:
+    """硬字幕一句可能只挂半秒：短视频、长视频都固定 0.5 秒一帧，先保证不漏字。"""
     assert hardsub.sample_interval_for(188) == 0.5
     assert hardsub.sample_interval_for(600) == 0.5
-    assert hardsub.sample_interval_for(1200) == 1.0
-    assert hardsub.sample_interval_for(2400) == 2.0
-    # 超长视频不再继续变粗，维持旧的 2 秒上限
-    assert hardsub.sample_interval_for(10800) == 2.0
-    assert hardsub.sample_interval_for(0) == hardsub.DEFAULT_INTERVAL_SECONDS
+    assert hardsub.sample_interval_for(1200) == 0.5
+    assert hardsub.sample_interval_for(2400) == 0.5
+    assert hardsub.sample_interval_for(10800) == 0.5
+    assert hardsub.sample_interval_for(0) == 0.5
 
 
 def test_evaluate_rejects_sparse_results() -> None:
@@ -237,10 +236,10 @@ async def test_pipeline_uses_hardsub_instead_of_asr(
 
 
 @pytest.mark.asyncio
-async def test_hardsub_uses_fine_sampling_for_short_videos(
+async def test_hardsub_uses_fine_sampling_for_ocr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """3 分钟的短视频必须走 0.5 秒采样：2 秒一帧会整句漏掉只挂半秒的字幕。"""
+    """OCR 统一 0.5 秒采样：2 秒一帧会整句漏掉只挂半秒的字幕。"""
     task_id = "fine-sample"
     media = tmp_path / "input.mp4"
     media.write_bytes(b"video")
@@ -281,7 +280,7 @@ async def test_hardsub_uses_fine_sampling_for_short_videos(
 async def test_hardsub_probes_local_duration_when_metadata_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """本地文件 get_video_info 的 duration=0；OCR 要自己探容器时长，否则退回 2 秒丢短字幕。"""
+    """本地文件 get_video_info 的 duration=0；OCR 自己探容器时长，日志里的预计帧数才准。"""
     task_id = "probe-duration"
     media = tmp_path / "input.mp4"
     media.write_bytes(b"video")
