@@ -4062,24 +4062,24 @@ function applyResultSplitRatio(ratio) {
     if (splitter) splitter.setAttribute('aria-valuenow', String(Math.round(clamped)));
 }
 
-// 分栏只在「有真的视频可看」时开：只剩音频的任务，播放器就是一条控制栏，
-// 让它占半屏反而把字幕挤窄。
+// 分栏只在「有播放器位置」时开：只剩音频的任务，播放器就是一条控制栏，
+// 让它占半屏反而把字幕挤窄。链接任务还没解析播放器时也算——左栏先占住，
+// 打开历史任务就是「左视频右字幕」，不会先塌成单栏、点了加载再跳回来。
 function setResultLayout() {
     const body = byId('resultBody');
     const panel = byId('resultMediaPanel');
     const splitter = byId('resultSplitter');
     if (!body) return;
     const previewMounted = previewIsInResult();
-    const hasVideo = previewMounted || (Boolean(panel)
+    const hasPlayer = previewMounted || (Boolean(panel)
         && !panel.hidden
         && !panel.classList.contains('is-audio')
-        && !panel.classList.contains('is-placeholder')
         && !panel.classList.contains('is-collapsed'));
-    body.classList.toggle('is-split', hasVideo);
-    body.classList.toggle('is-single', !hasVideo);
-    if (splitter) splitter.hidden = !hasVideo;
-    document.body.classList.toggle('has-result-split', hasVideo);
-    if (hasVideo) applyResultSplitRatio(resultSplitRatio);
+    body.classList.toggle('is-split', hasPlayer);
+    body.classList.toggle('is-single', !hasPlayer);
+    if (splitter) splitter.hidden = !hasPlayer;
+    document.body.classList.toggle('has-result-split', hasPlayer);
+    if (hasPlayer) applyResultSplitRatio(resultSplitRatio);
 }
 
 // 有结果时预览不能另起一摊：把预览块挪进结果区左栏，右栏仍是字幕/笔记，
@@ -4216,6 +4216,8 @@ function applyResultMedia(taskContext) {
     const panel = byId('resultMediaPanel');
     if (!panel) return;
     panel.classList.remove('is-audio', 'is-placeholder');
+    const emptyNote = byId('resultMediaEmpty');
+    if (emptyNote) emptyNote.hidden = true;
     const loadButton = byId('resultMediaLoadBtn');
     if (loadButton) {
         loadButton.hidden = true;
@@ -4238,6 +4240,7 @@ function applyResultMedia(taskContext) {
         panel.hidden = false;
         panel.classList.add('is-placeholder');
         byId('resultVideo').hidden = true;
+        if (emptyNote) emptyNote.hidden = false;
         if (loadButton) loadButton.hidden = false;
         setResultMediaStatus(silentLocal
             ? '本地预览没有音轨：点「加载播放器」或字幕时间用 B 站流播放'
@@ -4409,6 +4412,8 @@ function mountResultBiliPlayer(payload) {
     video.hidden = false;
     const panel = byId('resultMediaPanel');
     panel.classList.remove('is-audio', 'is-placeholder');
+    const emptyNote = byId('resultMediaEmpty');
+    if (emptyNote) emptyNote.hidden = true;
     const loadButton = byId('resultMediaLoadBtn');
     if (loadButton) loadButton.hidden = true;
     setResultMediaCollapsed(false);

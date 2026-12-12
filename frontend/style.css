@@ -1005,6 +1005,33 @@ input[type="checkbox"] {
 .result-media-load:hover:not(:disabled) { border-color: var(--blue); }
 .result-media-load:disabled { opacity: 0.6; cursor: progress; }
 .result-media.is-placeholder .result-video { display: none; }
+/* 链接任务还没加载播放器：左栏照旧占着，中间给一条「怎么开始」的说明，别留一块纯白 */
+.result-media-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 20px;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.7;
+    text-align: center;
+}
+.result-media-empty-icon {
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 46px;
+    margin-bottom: 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: 50%;
+    background: var(--surface-raised);
+    color: var(--text-soft);
+}
+.result-media.is-collapsed .result-media-empty { display: none; }
 /* 播放器按原始比例缩到容器里：宽度不拉满，否则 16:9 的视频上下被裁、两边留一大块黑 */
 .result-video { display: block; margin: 0 auto; max-width: 100%; max-height: min(38vh, 360px); border-radius: 4px; background: #000; }
 /* 只剩音频的本地任务（大视频提过音轨）：<video> 只剩一条控制栏，别留一大块黑 */

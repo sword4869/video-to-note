@@ -275,6 +275,23 @@ def test_link_play_button_previews_in_the_result_slot() -> None:
     assert 'id="biliPreviewPanel"' not in PAGE
 
 
+def test_history_task_keeps_video_on_the_left_even_before_the_player_loads() -> None:
+    """打开历史任务时也要保持「左视频右字幕」，不能先塌成单栏再跳回来。
+
+    用户截图的原话是「点了一个历史任务，布局就变成这样了，我想要它依旧保持左视频
+    右字幕」：链接任务打开笔记不偷偷联网，播放器要点「加载播放器」才解析，所以左栏
+    先是一块占位。占位也算播放器位置，分栏照旧；只剩音频或用户收起播放器才退回单栏。
+    """
+    assert 'id="resultMediaEmpty"' in PAGE, "占位播放器没有说明区"
+    layout = SCRIPT.split("function setResultLayout(", 1)[1].split("\n}\n", 1)[0]
+    assert "is-placeholder" not in layout, "占位播放器又被踢出左栏了，历史任务会塌成单栏"
+    assert "is-collapsed" in layout and "is-audio" in layout, "只剩音频 / 收起播放器仍应退回单栏"
+    apply_body = SCRIPT.split("function applyResultMedia(", 1)[1].split("\n}\n", 1)[0]
+    assert "emptyNote.hidden = false" in apply_body, "占位时没显示「点加载播放器」的说明"
+    mount_body = SCRIPT.split("function mountResultBiliPlayer(", 1)[1].split("\n}\n", 1)[0]
+    assert "emptyNote.hidden = true" in mount_body, "播放器挂上后说明区没收起"
+
+
 def test_link_history_is_rendered_by_the_page_not_the_browser() -> None:
     """浏览器的自动填充气泡不能改宽：Chromium 里封顶 456px 且单行省略，
     长 BV 链接永远只露前三十来个字符。输入框必须有自己的「最近链接」，
