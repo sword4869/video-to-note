@@ -89,6 +89,7 @@ async def run_in_child(
     title: str | None,
     cancel_event: Any = None,
     progress_callback: Callable[[float, float], None] | None = None,
+    download_progress_callback: Callable[[int, int, str, int, int], None] | None = None,
 ) -> dict[str, Any]:
     """在工人进程里转写一个文件，事件照原样回传给主程序的回调。"""
     job = {
@@ -165,6 +166,17 @@ async def run_in_child(
                 if progress_callback:
                     progress_callback(
                         float(event.get("done") or 0.0), float(event.get("total") or 0.0)
+                    )
+            elif kind == "download":
+                # 模型下载与转写是两件不同的事，用独立事件回传，
+                # 主程序才能把 1% 2% 这样的下载进度和「已推进到 mm:ss」分开渲染。
+                if download_progress_callback:
+                    download_progress_callback(
+                        int(event.get("received") or 0),
+                        int(event.get("total") or 0),
+                        str(event.get("filename") or ""),
+                        int(event.get("index") or 0),
+                        int(event.get("count") or 0),
                     )
             elif kind == "cancelled":
                 cancelled = True
@@ -335,6 +347,20 @@ def child_main() -> int:
     def report(done: float, total: float) -> None:
         _emit({"event": "progress", "done": done, "total": total})
 
+    def report_download(
+        received: int, total: int, filename: str, index: int, count: int
+    ) -> None:
+        _emit(
+            {
+                "event": "download",
+                "received": received,
+                "total": total,
+                "filename": filename,
+                "index": index,
+                "count": count,
+            }
+        )
+
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
@@ -346,6 +372,7 @@ def child_main() -> int:
                 job.get("title"),
                 cancel_event,
                 report,
+                download_progress_callback=report_download,
             )
         )
     except TranscriptionCancelledError:

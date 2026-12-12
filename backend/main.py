@@ -398,18 +398,34 @@ async def run_transcription(
     title: str | None,
     cancel_event: Any,
     progress_callback: Any = None,
+    download_progress_callback: Any = None,
 ) -> dict:
     """转写入口：打包版交给工人子进程，源码版在原进程里跑。
 
     CTranslate2 / sherpa-onnx 在打包环境里出过一次访问违例（崩的是整个进程，
     托盘和界面一起没，日志一个字都没留下），所以正式产物里的转写必须死在外头。
+
+    download_progress_callback：模型未缓存时由转写引擎回报下载字节进度，
+    走子进程时由工人用独立的 download 事件送回（不能和转写心跳混在一起）。
     """
     if asr_process.use_child_process():
         return await asr_process.run_in_child(
-            media_path, model_name, use_gpu, title, cancel_event, progress_callback
+            media_path,
+            model_name,
+            use_gpu,
+            title,
+            cancel_event,
+            progress_callback,
+            download_progress_callback=download_progress_callback,
         )
     return await run_transcription_local(
-        media_path, model_name, use_gpu, title, cancel_event, progress_callback
+        media_path,
+        model_name,
+        use_gpu,
+        title,
+        cancel_event,
+        progress_callback,
+        download_progress_callback=download_progress_callback,
     )
 
 
@@ -420,11 +436,15 @@ async def run_transcription_local(
     title: str | None,
     cancel_event: Any,
     progress_callback: Any = None,
+    download_progress_callback: Any = None,
 ) -> dict:
     """按所选模型路由转写引擎：paraformer-zh 走 sherpa-onnx，其余走 faster-whisper。
 
     progress_callback(已处理秒数, 总秒数)：两条引擎都支持。平台 AI 字幕路径不经过
     这里，因此不需要额外心跳。
+
+    download_progress_callback 只对 faster-whisper 有意义：paraformer 的模型
+    下载由独立的模型下载任务负责，不在转写时发生。
     """
     if model_name == "paraformer-zh":
         return await paraformer_transcriber.transcribe(
@@ -442,6 +462,7 @@ async def run_transcription_local(
         initial_prompt=title,
         cancel_event=cancel_event,
         progress_callback=progress_callback,
+        download_progress_callback=download_progress_callback,
     )
 
 
@@ -470,6 +491,76 @@ def transcribe_progress_reporter(
             f"已推进到 {_clock(position)} / {total}{percent}"
         )
         loop.call_soon_threadsafe(set_progress, task, 4, "语音转写", 38, message)
+
+    return report
+
+
+def transcribe_download_reporter(
+    task: dict[str, Any], model_name: str, page_label: str = ""
+) -> Any:
+    """模型下载进度回调：每跨过一个整数百分比写一条运行记录（1%、2%…）。
+
+    所选模型没缓存时，faster-whisper 首次加载会先下载模型（belle-turbo-zh 约
+    0.8 GB）；此前日志只有「正在加载（未缓存时可能下载模型）」一行，几百兆的
+    下载看起来像卡死。这里按文件回报字节进度，落成「正在下载模型 X：12%」。
+    下载发生在转写线程（源码版）或工人进程（打包版）里，回调不能直接改任务
+    字典，和转写心跳一样经 call_soon_threadsafe 回主循环。
+    """
+    loop = asyncio.get_running_loop()
+    prefix = f"{page_label.strip()}：" if page_label.strip() else ""
+    state: dict[str, Any] = {
+        "started": False,
+        "file": None,
+        "percent": -1,
+        "last_unknown_at": 0.0,
+    }
+
+    def _size(value: int) -> str:
+        if value >= 1024 * 1024:
+            return f"{value / (1024 * 1024):.1f} MB"
+        return f"{max(1, value // 1024)} KB"
+
+    def _emit(message: str) -> None:
+        loop.call_soon_threadsafe(set_progress, task, 4, "语音转写", 38, message)
+
+    def report(received: int, total: int, filename: str, index: int, count: int) -> None:
+        received = max(0, int(received))
+        total = max(0, int(total))
+        index = max(0, int(index))
+        count = max(0, int(count))
+        if not state["started"]:
+            state["started"] = True
+            files = f"，共 {count} 个文件" if count > 1 else ""
+            _emit(f"{prefix}模型 {model_name} 尚未缓存，开始下载{files}")
+        if total <= 0:
+            # 服务端没给 Content-Length：只能报已下载量，别让 0.4 秒一次的回调刷屏
+            now = time.monotonic()
+            if now - float(state["last_unknown_at"] or 0.0) < 5.0:
+                return
+            state["last_unknown_at"] = now
+            _emit(
+                f"{prefix}正在下载模型 {model_name}：{filename} 已下载 "
+                f"{_size(received)}（总大小未知）"
+            )
+            return
+        percent = max(0, min(100, received * 100 // total))
+        if percent < 1:
+            # 几百兆的模型第一个回调通常还不到 1%：先不刷一条 0%
+            return
+        file_key = (index, filename)
+        if state["file"] != file_key:
+            state["file"] = file_key
+            state["percent"] = -1
+        if percent <= int(state["percent"]):
+            return
+        state["percent"] = percent
+        where = f"，第 {index}/{count} 个文件" if count > 1 else ""
+        _emit(
+            f"{prefix}正在下载模型 {model_name}：{percent}%"
+            f"（{filename} {_size(received)}/{_size(total)}{where}）"
+        )
+        if percent >= 100 and count > 0 and index >= count:
+            _emit(f"{prefix}模型 {model_name} 下载完成，正在加载")
 
     return report
 
@@ -2901,6 +2992,9 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                         progress_callback=transcribe_progress_reporter(
                             task, request.whisper_model, f"分 P {page.page} "
                         ),
+                        download_progress_callback=transcribe_download_reporter(
+                            task, request.whisper_model, f"分 P {page.page}"
+                        ),
                     )
                     raise_if_cancel_requested(task)
                     whisper_by_page[page.page] = whisper_result
@@ -2978,6 +3072,9 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                     title,
                     task.get("_cancel_event"),
                     progress_callback=transcribe_progress_reporter(
+                        task, request.whisper_model
+                    ),
+                    download_progress_callback=transcribe_download_reporter(
                         task, request.whisper_model
                     ),
                 )

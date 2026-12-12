@@ -74,6 +74,10 @@ GPU_UNAVAILABLE_NOTE = (
 # 8 分钟音频要约 3 分钟，期间没有任何反馈时「语音转写」阶段看起来像卡死。
 TRANSCRIBE_HEARTBEAT_SECONDS = 30.0
 
+# 模型下载进度：progress_callback(已下载字节, 总字节, 文件名, 第几个文件, 文件总数)。
+# 未缓存时自动下载与手动下载共用这条通道；总字节未知时传 0。
+DownloadProgressCallback = Callable[[int, int, str, int, int], None]
+
 
 class TranscriptionCancelledError(Exception):
     """转写过程中检测到用户取消请求（协作式中止信号）。
@@ -106,6 +110,7 @@ class WhisperTranscriber:
         initial_prompt: str | None = None,
         cancel_event: threading.Event | None = None,
         progress_callback: Callable[[float, float], None] | None = None,
+        download_progress_callback: DownloadProgressCallback | None = None,
     ) -> dict:
         """转写音视频文件。
 
@@ -116,6 +121,9 @@ class WhisperTranscriber:
         progress_callback(已转写到的秒数, 音频总秒数)：转写线程每
         TRANSCRIBE_HEARTBEAT_SECONDS 调一次，供任务层回报进度心跳；
         回调在工作线程执行，任务层自行保证线程安全。
+
+        download_progress_callback：所选模型未缓存、需要先下载时，
+        由下载线程按文件回报字节进度；已缓存时不会被调用。
         """
         try:
             return await asyncio.to_thread(
@@ -126,6 +134,7 @@ class WhisperTranscriber:
                 initial_prompt,
                 cancel_event,
                 progress_callback,
+                download_progress_callback,
             )
         except TranscriptionCancelledError as exc:
             raise asyncio.CancelledError("转写已被用户取消") from exc
@@ -138,6 +147,7 @@ class WhisperTranscriber:
         initial_prompt: str | None,
         cancel_event: threading.Event | None = None,
         progress_callback: Callable[[float, float], None] | None = None,
+        download_progress_callback: DownloadProgressCallback | None = None,
     ) -> dict:
         # Hugging Face 直连在国内网络常超时，默认走 hf-mirror.com 镜像；
         # 可通过环境变量 HF_ENDPOINT 覆盖（切回官方源或自建镜像）。
@@ -157,7 +167,12 @@ class WhisperTranscriber:
         gpu_known_bad = self._gpu_unusable
         load_started = time.monotonic()
         cache_key, device = self._ensure_model(
-            WhisperModel, model_name, model_to_load, use_gpu, cancel_event
+            WhisperModel,
+            model_name,
+            model_to_load,
+            use_gpu,
+            cancel_event,
+            download_progress_callback,
         )
         load_seconds = round(time.monotonic() - load_started, 1)
         if cancel_event is not None and cancel_event.is_set():
@@ -187,7 +202,12 @@ class WhisperTranscriber:
                 "要用 GPU 请补装 CUDA 12 运行库（cuBLAS/cuDNN）后重启程序。"
             )
             cache_key, device = self._ensure_model(
-                WhisperModel, model_name, model_to_load, False, cancel_event
+                WhisperModel,
+                model_name,
+                model_to_load,
+                False,
+                cancel_event,
+                download_progress_callback,
             )
             raw_segments, info = self._run_model(
                 self._models[cache_key], media_path, initial_prompt, device
@@ -253,6 +273,7 @@ class WhisperTranscriber:
         model_to_load: str,
         use_gpu: bool,
         cancel_event: threading.Event | None = None,
+        download_progress_callback: DownloadProgressCallback | None = None,
     ) -> tuple[tuple[str, str], str]:
         """Load each shared model once, including first-download and GPU fallback."""
         use_gpu = use_gpu and not self._gpu_unusable
@@ -264,13 +285,24 @@ class WhisperTranscriber:
                 return cache_key, device
             try:
                 self._models[cache_key] = self._load_model(
-                    model_class, model_to_load, device, compute_type, cancel_event
+                    model_class,
+                    model_to_load,
+                    device,
+                    compute_type,
+                    cancel_event,
+                    download_progress_callback,
                 )
                 self._actual_models[cache_key] = model_to_load
             except Exception as gpu_error:
                 if not use_gpu:
                     self._load_cached_base_or_raise(
-                        model_class, cache_key, model_name, device, gpu_error, cancel_event
+                        model_class,
+                        cache_key,
+                        model_name,
+                        device,
+                        gpu_error,
+                        cancel_event,
+                        download_progress_callback,
                     )
                 else:
                     # 记下来：本进程后续任务直接走 CPU，不再重付一次注定失败的 cuda 初始化
@@ -280,12 +312,23 @@ class WhisperTranscriber:
                     if cache_key not in self._models:
                         try:
                             self._models[cache_key] = self._load_model(
-                                model_class, model_to_load, device, "int8", cancel_event
+                                model_class,
+                                model_to_load,
+                                device,
+                                "int8",
+                                cancel_event,
+                                download_progress_callback,
                             )
                             self._actual_models[cache_key] = model_to_load
                         except Exception as cpu_error:
                             self._load_cached_base_or_raise(
-                                model_class, cache_key, model_name, device, cpu_error, cancel_event
+                                model_class,
+                                cache_key,
+                                model_name,
+                                device,
+                                cpu_error,
+                                cancel_event,
+                                download_progress_callback,
                             )
         return cache_key, device
 
@@ -296,11 +339,20 @@ class WhisperTranscriber:
         device: str,
         compute_type: str,
         cancel_event: threading.Event | None = None,
+        download_progress_callback: DownloadProgressCallback | None = None,
     ) -> Any:
         cached_path = self._cached_model_path(model_name)
+        # 包装成 kwargs：没有进度回调时不额外传参，避免调用方 mock 断言被搅乱
+        download_options: dict[str, Any] = (
+            {"progress_callback": download_progress_callback}
+            if download_progress_callback is not None
+            else {}
+        )
         if not cached_path and self.download_root:
             # 自建下载（默认 hf-mirror 镜像），避免 huggingface_hub 对镜像的兼容问题
-            cached_path = self._download_model_files(model_name, cancel_event)
+            cached_path = self._download_model_files(
+                model_name, cancel_event, **download_options
+            )
             # 不要在自建下载失败后再让 huggingface_hub 重复请求同一个地址；
             # 那会把真正的网络/证书错误包装成“找不到 snapshot”。
             if not cached_path and self._last_download_error:
@@ -327,7 +379,9 @@ class WhisperTranscriber:
                     Path(cached_path), self._required_files(model_name)
                 )
                 refreshed = (
-                    self._download_model_files(model_name, cancel_event)
+                    self._download_model_files(
+                        model_name, cancel_event, **download_options
+                    )
                     if self.download_root
                     else None
                 )
@@ -522,11 +576,17 @@ class WhisperTranscriber:
         device: str,
         original_error: Exception,
         cancel_event: threading.Event | None = None,
+        download_progress_callback: DownloadProgressCallback | None = None,
     ) -> None:
         if requested_model == "base" or not self._cached_model_path("base"):
             raise self._model_load_error(requested_model, original_error) from original_error
         self._models[cache_key] = self._load_model(
-            model_class, "base", device, "int8", cancel_event
+            model_class,
+            "base",
+            device,
+            "int8",
+            cancel_event,
+            download_progress_callback,
         )
         self._actual_models[cache_key] = "base"
 

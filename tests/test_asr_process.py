@@ -308,3 +308,61 @@ def test_worker_builds_utf8_streams_when_stdio_is_missing(monkeypatch) -> None:
     assert sys.stdout.encoding.replace("-", "").lower() == "utf8"
     assert sys.stdin.encoding.replace("-", "").lower() == "utf8"
 
+
+
+DOWNLOAD_SCRIPT = """
+import json, sys
+job = json.loads(sys.stdin.readline())
+print(json.dumps({"event": "download", "received": 50, "total": 100,
+                  "filename": "model.bin", "index": 1, "count": 5}), flush=True)
+print(json.dumps({"event": "progress", "done": 1.0, "total": 2.0}), flush=True)
+print(json.dumps({"event": "done", "result": {
+    "segments": [], "language": "zh", "device": "cpu", "model": job["model_name"],
+    "requested_model": job["model_name"], "duration": 2.0,
+}}), flush=True)
+"""
+
+
+@pytest.mark.asyncio
+async def test_run_in_child_streams_download_progress_separately(
+    tmp_path, monkeypatch
+) -> None:
+    """模型下载要单独回传：主程序靠它打印 1%、2%，不能和「已推进到 mm:ss」混在一起。"""
+    monkeypatch.setattr(asr_process, "child_command", fake_child(DOWNLOAD_SCRIPT))
+    downloads: list[tuple[int, int, str, int, int]] = []
+    progresses: list[tuple[float, float]] = []
+
+    await asr_process.run_in_child(
+        tmp_path / "audio.mp3",
+        "belle-turbo-zh",
+        False,
+        "某个视频",
+        None,
+        lambda done, total: progresses.append((done, total)),
+        download_progress_callback=lambda received, total, name, index, count: downloads.append(
+            (received, total, name, index, count)
+        ),
+    )
+
+    assert downloads == [(50, 100, "model.bin", 1, 5)]
+    assert progresses == [(1.0, 2.0)]
+
+
+@pytest.mark.asyncio
+async def test_run_transcription_local_forwards_download_progress_to_whisper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict = {}
+
+    async def fake_transcribe(*args, **kwargs):
+        captured.update(kwargs)
+        return {"segments": []}
+
+    monkeypatch.setattr(main.transcriber, "transcribe", fake_transcribe)
+    download_reporter = lambda *args: None  # noqa: E731
+
+    await main.run_transcription_local(
+        Path("a.m4a"), "small", False, None, None, None, download_reporter
+    )
+
+    assert captured["download_progress_callback"] is download_reporter

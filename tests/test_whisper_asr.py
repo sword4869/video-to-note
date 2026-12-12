@@ -539,7 +539,10 @@ async def test_transcribe_converts_cancel_to_cancelled_error(
     monkeypatch.setattr(
         transcriber,
         "_ensure_model",
-        lambda model_class, model_name, model_to_load, use_gpu: ("base", "cpu"),
+        lambda model_class, model_name, model_to_load, use_gpu, *_args, **_kwargs: (
+            "base",
+            "cpu",
+        ),
     )
     cancel_event = threading.Event()
     cancel_event.set()
@@ -651,3 +654,91 @@ async def test_gpu_construction_failure_is_remembered(
     # 第二次直接命中已缓存的 CPU 模型：既不再试 cuda，也不再重新加载
     assert constructed == ["cuda", "cpu"]
 
+
+
+def test_ensure_model_forwards_download_progress_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """所选模型未缓存时，下载进度必须能传到下载器（日志里的 1%、2% 靠它）。"""
+    landed: list = []
+
+    def fake_download(name: str, cancel_event=None, progress_callback=None):
+        landed.append(progress_callback)
+        return None
+
+    class FakeModel:
+        def __init__(self, model_name: str, **kwargs):
+            self.model_name = str(model_name)
+
+    transcriber = WhisperTranscriber(tmp_path / "models")
+    monkeypatch.setattr(transcriber, "_download_model_files", fake_download)
+    callback = lambda *args: None  # noqa: E731
+
+    transcriber._ensure_model(FakeModel, "small", "small", False, None, callback)
+
+    assert landed == [callback]
+
+
+def test_load_model_without_callback_keeps_download_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """没传下载回调时不能给下载器塞 progress_callback=None（旧调用点/测试 mock 依赖原签名）。"""
+    calls: list[dict] = []
+
+    def fake_download(name: str, cancel_event=None, **kwargs):
+        calls.append(dict(kwargs))
+        return None
+
+    class FakeModel:
+        def __init__(self, model_name: str, **kwargs):
+            self.model_name = str(model_name)
+
+    transcriber = WhisperTranscriber(tmp_path / "models")
+    monkeypatch.setattr(transcriber, "_download_model_files", fake_download)
+
+    transcriber._load_model(FakeModel, "small", "cpu", "int8")
+
+    assert calls == [{}]
+
+
+@pytest.mark.asyncio
+async def test_transcribe_forwards_download_progress_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """转写入口要把下载进度回调一路传到模型加载器，参数顺序错了这里就会挂。"""
+    import asyncio
+
+    captured: dict = {}
+
+    class FakeModel:
+        def __init__(self, model_name: str, **kwargs):
+            pass
+
+        def transcribe(self, *_args, **_kwargs):
+            return ([_FakeSegment(0.0, 1.0, "内容")], _FakeInfo())
+
+    def fake_ensure(
+        model_class,
+        model_name,
+        model_to_load,
+        use_gpu,
+        cancel_event=None,
+        download_progress_callback=None,
+    ):
+        captured["callback"] = download_progress_callback
+        transcriber._models[("small", "cpu")] = FakeModel("small")
+        transcriber._actual_models[("small", "cpu")] = model_to_load
+        return ("small", "cpu"), "cpu"
+
+    monkeypatch.setitem(
+        sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=FakeModel)
+    )
+    transcriber = WhisperTranscriber(tmp_path / "models")
+    monkeypatch.setattr(transcriber, "_ensure_model", fake_ensure)
+    media = tmp_path / "audio.m4a"
+    media.write_bytes(b"x")
+    callback = lambda *args: None  # noqa: E731
+
+    await transcriber.transcribe(media, "small", download_progress_callback=callback)
+
+    assert captured["callback"] is callback

@@ -1695,6 +1695,7 @@ async def test_local_task_title_uses_uploaded_filename(
             initial_prompt=None,
             cancel_event=None,
             progress_callback=None,
+            download_progress_callback=None,
         ):
             return {
                 "segments": [
@@ -1761,6 +1762,7 @@ async def test_transcript_only_task_archives_a_titled_transcript(
             initial_prompt=None,
             cancel_event=None,
             progress_callback=None,
+            download_progress_callback=None,
         ):
             return {
                 "segments": [
@@ -1913,6 +1915,7 @@ async def test_pipeline_transcribes_missing_bilibili_page_and_merges(
         async def transcribe(
             self, media_path, model_name="base", use_gpu=False,
             initial_prompt=None, cancel_event=None, progress_callback=None,
+            download_progress_callback=None,
         ):
             return {
                 "segments": [TranscriptSegment(0, 3, "P2语音内容")],
@@ -3297,7 +3300,13 @@ async def test_pipeline_skips_platform_subtitles_when_the_switch_is_off(
             return None
 
     async def fake_transcribe(
-        media_path, model_name, use_gpu, title, cancel_event, progress_callback=None
+        media_path,
+        model_name,
+        use_gpu,
+        title,
+        cancel_event,
+        progress_callback=None,
+        download_progress_callback=None,
     ):
         calls["asr"] += 1
         return {
@@ -3389,3 +3398,47 @@ def test_pipeline_plan_lists_only_the_enabled_steps() -> None:
     assert plan(is_local=True, ocr_hardsub=True) == (
         "本次流程：画面硬字幕 → 语音转写（按顺序尝试，先拿到的为准）"
     )
+
+
+@pytest.mark.asyncio
+async def test_download_reporter_logs_one_line_per_percent() -> None:
+    """模型自动下载时运行记录要能看到 1%、2% 的进度，而不是一直停在「正在加载」。"""
+    task = main.new_task(status="running")
+    reporter = main.transcribe_download_reporter(task, "belle-turbo-zh")
+    total = 800 * 1024 * 1024
+
+    reporter(0, total, "model.bin", 1, 5)
+    await asyncio.sleep(0)
+    assert any("尚未缓存" in line and "共 5 个文件" in line for line in task["logs"])
+
+    reporter(8 * 1024 * 1024, total, "model.bin", 1, 5)
+    await asyncio.sleep(0)
+    assert any("正在下载模型 belle-turbo-zh：1%" in line for line in task["logs"])
+
+    # 同一个百分比不重复刷屏（下载回调每 0.4 秒就可能来一次）
+    reporter(9 * 1024 * 1024, total, "model.bin", 1, 5)
+    await asyncio.sleep(0)
+    assert sum("：1%" in line for line in task["logs"]) == 1
+
+    reporter(16 * 1024 * 1024, total, "model.bin", 1, 5)
+    await asyncio.sleep(0)
+    assert any("正在下载模型 belle-turbo-zh：2%" in line for line in task["logs"])
+
+    reporter(1024, 1024, "preprocessor_config.json", 5, 5)
+    await asyncio.sleep(0)
+    assert any("下载完成，正在加载" in line for line in task["logs"])
+
+
+@pytest.mark.asyncio
+async def test_download_reporter_survives_unknown_total() -> None:
+    """服务端不给 Content-Length 时只报已下载量，且不能 0.4 秒刷一条。"""
+    task = main.new_task(status="running")
+    reporter = main.transcribe_download_reporter(task, "small")
+
+    reporter(1024 * 1024, 0, "model.bin", 1, 4)
+    reporter(2 * 1024 * 1024, 0, "model.bin", 1, 4)
+    await asyncio.sleep(0)
+
+    lines = [line for line in task["logs"] if "总大小未知" in line]
+    assert len(lines) == 1
+    assert "1.0 MB" in lines[0]

@@ -214,7 +214,15 @@ async def test_pipeline_falls_back_to_asr_when_hardsub_is_sparse(
             metrics={"characters": 0, "text_coverage": 0.0},
         )
 
-    async def fake_transcribe(media_path, model, use_gpu, title, cancel_event, progress_callback=None):
+    async def fake_transcribe(
+        media_path,
+        model,
+        use_gpu,
+        title,
+        cancel_event,
+        progress_callback=None,
+        download_progress_callback=None,
+    ):
         return {
             "segments": [
                 TranscriptSegment(index, index + 6, "语音转写得到的口播内容示例")
