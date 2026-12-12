@@ -376,3 +376,25 @@ def test_link_preview_stage_is_there_before_any_video_is_played() -> None:
     assert "isTaskActive || !byId('resultArea').hidden" in SCRIPT
     # Esc / 点时间轴只停正在播的那条，不能把空的舞台也关掉
     assert "if (previewHasContent()) closeLinkPreview" in SCRIPT
+
+
+def test_empty_preview_stage_is_a_play_button_for_the_url_field() -> None:
+    """空舞台里那个大三角要能直接点，效果等于输入框右侧的播放键。
+
+    用户原话是「这个按钮能直接点，播放 url 栏的东西吗？相当于点击原本 url 栏的播放按钮」：
+    占位里画着播放三角，不能点就是在逼人去够输入框角落里的小键。两块入口必须走同一个
+    openLinkPreview，各写一套播放逻辑迟早分叉；而它一直露着，所以没链接时要先把人
+    引回输入框，而不是回一句「只支持 B 站链接」。
+    """
+    opening = re.search(r'<button id="previewEmpty"[^>]*>', PAGE)
+    assert opening, "空舞台的占位不是 button，键盘和鼠标都点不动"
+    assert "aria-label=" in opening.group(0), "大播放键没有可读名字"
+    assert "bindListener('previewEmpty', 'click', playLinkPreviewFromStage);" in SCRIPT
+    stage = SCRIPT.split("function playLinkPreviewFromStage(", 1)[1].split("\n}\n", 1)[0]
+    assert "openLinkPreview();" in stage, "大播放键没走输入框播放键那条路"
+    assert "videoUrl" in stage and "focus()" in stage, "输入框空着时没把光标送回去"
+    assert "sourceType" in stage, "本地文件 / 字幕来源下点它没有引导"
+    # button 的默认外观必须抹掉，否则占位会变成一块灰底按钮
+    empty = STYLE.split("\n.link-preview-empty {", 1)[1].split("\n}", 1)[0]
+    for rule in ("border: 0", "background: transparent", "cursor: pointer"):
+        assert rule in empty, f"占位按钮的默认外观没抹干净：缺 {rule}"

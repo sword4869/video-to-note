@@ -306,6 +306,8 @@ function bindEvents() {
     bindListener('resultMediaLoadBtn', 'click', loadResultBiliPlayer);
     // 链接输入框里的播放键：在结果区那块的预览区里播，不开弹窗
     bindListener('videoPlayBtn', 'click', openLinkPreview);
+    // 空舞台整块也是播放键：跟上面那个同一条路，不用去够输入框角落里的小键
+    bindListener('previewEmpty', 'click', playLinkPreviewFromStage);
     bindListener('previewCloseBtn', 'click', () => closeLinkPreview());
     // 字幕栏默认展开；收起只是右栏不占位，左边视频那栏的比例不动，尺寸不跳
     bindListener('previewSubtitleToggle', 'click', () => {
@@ -4726,6 +4728,25 @@ function initLinkHistory() {
         if ((field && field.contains(event.target)) || panel.contains(event.target)) return;
         closeLinkHistory();
     });
+}
+
+// 空舞台上的大播放键：跟输入框右侧那个播放键是同一条路，都在预览块里播、不弹窗。
+// 区别只有一点——它一直露着，所以没链接 / 来源不是链接时先把人引回输入框，
+// 而不是回一句「只支持 B 站链接」让人猜哪里出了问题。
+function playLinkPreviewFromStage() {
+    const sourceType = byId('sourceType');
+    if (sourceType && sourceType.value !== 'url') {
+        showToast('先在来源里选「视频链接」，再点这里播放', 'info');
+        return;
+    }
+    const input = byId('videoUrl');
+    const url = normalizeVideoInput(input.value);
+    if (!url) {
+        input.focus();
+        showToast('先在输入框里粘贴 B 站视频链接', 'info');
+        return;
+    }
+    openLinkPreview();
 }
 
 function openLinkPreview() {

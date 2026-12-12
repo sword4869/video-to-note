@@ -232,14 +232,16 @@
             <div class="link-preview-stage">
                 <div class="link-preview-media">
                     <video id="previewVideo" class="link-preview-video" controls playsinline preload="metadata" hidden></video>
-                    <!-- 还没有视频时这里不是一块纯黑：把「怎么用」写在画面位置，布局也不会跳 -->
-                    <div id="previewEmpty" class="link-preview-empty">
+                    <!-- 还没有视频时这里不是一块纯黑：把「怎么用」写在画面位置，布局也不会跳。
+                         整块就是播放键：点它跟点输入框右侧那个播放键走同一条路，
+                         用户不用再猜「画面里的大三角能不能点」 -->
+                    <button id="previewEmpty" class="link-preview-empty" type="button" title="播放输入框里的 B 站链接" aria-label="播放输入框里的 B 站链接">
                         <span class="link-preview-empty-icon" aria-hidden="true">
                             <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M9.4 7.1v9.8c0 .55.6.88 1.07.6l7.9-4.9a.7.7 0 0 0 0-1.2l-7.9-4.9a.7.7 0 0 0-1.07.6Z"/></svg>
                         </span>
                         <strong>视频会在这里播放</strong>
-                        <span>粘贴 B 站链接，点输入框右侧的播放键</span>
-                    </div>
+                        <span>粘贴 B 站链接，点这里或输入框右侧的播放键</span>
+                    </button>
                 </div>
                 <div id="previewSplitter" class="link-preview-splitter" role="separator" aria-orientation="vertical" aria-label="拖动调整视频与字幕的宽度" aria-valuemin="34" aria-valuemax="78" aria-valuenow="62" tabindex="0" title="拖动调节左右宽度；双击恢复 62%"></div>
                 <aside id="previewSubtitlePanel" class="link-preview-subtitles" aria-label="字幕">
@@ -619,6 +621,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261212-8"></script>
+<script src="script.js?v=20261212-9"></script>
 </body>
 </html>

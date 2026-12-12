@@ -1424,6 +1424,8 @@ input[type="checkbox"] {
 /* 「停止」在空态不露；但解析中（能取消）和解析失败（能收回舞台、恢复结果区播放器）要留着 */
 .link-preview.is-empty:not(.is-busy):not(.is-error) #previewCloseBtn { display: none; }
 .link-preview:not(.is-empty) .link-preview-empty { display: none; }
+/* 整块占位本身就是一个按钮（点空白处也算）：所以先把 button 的默认外观抹掉，
+   只留下「居中的图标 + 说明」这套排版 */
 .link-preview-empty {
     display: flex;
     flex-direction: column;
@@ -1433,11 +1435,16 @@ input[type="checkbox"] {
     width: 100%;
     height: 100%;
     padding: 20px;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
     color: var(--text-muted);
     font-size: 12px;
     line-height: 1.7;
     text-align: center;
+    cursor: pointer;
 }
+.link-preview-empty:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 8px; }
 .link-preview-empty strong { color: var(--text-soft); font-size: 13px; font-weight: 600; }
 .link-preview-empty-icon {
     display: grid;
@@ -1449,6 +1456,14 @@ input[type="checkbox"] {
     border-radius: 50%;
     background: var(--surface-raised);
     color: var(--text-soft);
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+/* 悬停/聚焦整块时点亮中间那个圆：只看圆也能知道它是能点的播放键 */
+.link-preview-empty:hover .link-preview-empty-icon,
+.link-preview-empty:focus-visible .link-preview-empty-icon {
+    border-color: var(--blue);
+    background: var(--blue-soft);
+    color: var(--blue);
 }
 /* 任务在跑、或结果区已经占着屏幕，而这里又没有视频：占位就别再挤一屏了 */
 .link-preview.is-idle { display: none; }
