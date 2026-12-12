@@ -471,9 +471,9 @@ def test_link_preview_stage_is_there_before_any_video_is_played() -> None:
     """预览舞台一开始就在：视频没加载时显示用法提示，字幕栏也照常摆着。
 
     用户的原话是「视频播放器控件和字幕栏控件一开始就展示，即使没有内容」——
-    布局不跳，链接解析出来直接把画面填进同一个位置。只有任务在跑、或结果区已经
-    占着屏幕，而这里又没有视频时，这块占位才让位（is-idle），否则页面上会多出
-    一整块空舞台。
+    布局不跳，链接解析出来直接把画面填进同一个位置。只有「结果区已经占着屏幕」
+    且这里没有视频时才让位（is-idle）；任务进行中照常留着，否则任务一跑就空一屏
+    （用户截图反馈过「执行任务中，视频和字幕被隐藏了」）。
     """
     opening = re.search(r'<section id="previewSection"[^>]*>', PAGE)
     assert opening, "页面里没有预览舞台"
@@ -487,9 +487,10 @@ def test_link_preview_stage_is_there_before_any_video_is_played() -> None:
         assert f"function {name}(" in SCRIPT, f"缺少 {name}"
     close = SCRIPT.split("function closeLinkPreview(", 1)[1].split("\n}\n", 1)[0]
     assert "section.hidden = true" not in close, "点停止把整块舞台藏了，控件应该留着"
-    # 空舞台只在「任务在跑 / 结果区已占屏」时让位
+    # 空舞台只在「结果区已占屏」时让位；任务进行中不许藏（否则页面空一屏）
     assert ".link-preview.is-idle { display: none; }" in STYLE
-    assert "isTaskActive || !byId('resultArea').hidden" in SCRIPT
+    assert "const resultVisible = !byId('resultArea').hidden;" in SCRIPT
+    assert "isTaskActive || !byId('resultArea').hidden" not in SCRIPT, "任务在跑又把舞台藏了"
     # Esc / 点时间轴只停正在播的那条，不能把空的舞台也关掉
     assert "if (previewHasContent()) closeLinkPreview" in SCRIPT
 

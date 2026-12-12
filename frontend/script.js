@@ -4467,13 +4467,13 @@ function previewHasContent() {
     return Boolean(previewSession) || previewPending;
 }
 
-// 舞台在「任务进行中 / 结果区已占屏」时又没有视频可播，就整块让位；
-// 其余时候（包括刚打开页面）它都常驻，播放器和字幕栏先摆好，有内容时原地填进去。
+// 只有「结果区已经占着屏幕、这里又没视频可播」时才整块让位：任务进行中照常留着，
+// 有视频就继续播，没视频也先把播放器与字幕栏摆好——否则任务一跑，页面就空一屏。
 function syncPreviewIdle() {
     const section = byId('previewSection');
     if (!section) return;
-    const busy = isTaskActive || !byId('resultArea').hidden;
-    section.classList.toggle('is-idle', busy && !previewHasContent() && !previewFailed);
+    const resultVisible = !byId('resultArea').hidden;
+    section.classList.toggle('is-idle', resultVisible && !previewHasContent() && !previewFailed);
 }
 
 // 播放键只在这个链接确实能播时才露出来：来源必须是链接，且是 B 站。
