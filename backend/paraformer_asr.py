@@ -79,6 +79,7 @@ class ParaformerTranscriber:
         initial_prompt: str | None = None,
         cancel_event: threading.Event | None = None,
         progress_callback: Any = None,
+        segment_callback: Any = None,
     ) -> dict:
         try:
             return await asyncio.to_thread(
@@ -88,6 +89,7 @@ class ParaformerTranscriber:
                 use_gpu,
                 cancel_event,
                 progress_callback,
+                segment_callback,
             )
         except TranscriptionCancelledError as exc:
             raise asyncio.CancelledError("转写已被用户取消") from exc
@@ -285,6 +287,7 @@ class ParaformerTranscriber:
         use_gpu: bool,
         cancel_event: threading.Event | None,
         progress_callback: Any = None,
+        segment_callback: Any = None,
     ) -> dict:
         if cancel_event is not None and cancel_event.is_set():
             raise TranscriptionCancelledError()
@@ -315,13 +318,14 @@ class ParaformerTranscriber:
                 if punct is not None:
                     text = punct.add_punctuation(text).strip()
                 if text:
-                    segments.append(
-                        TranscriptSegment(
-                            round(piece_start_sample / SAMPLE_RATE, 2),
-                            round((piece_start_sample + len(piece)) / SAMPLE_RATE, 2),
-                            text,
-                        )
+                    segment = TranscriptSegment(
+                        round(piece_start_sample / SAMPLE_RATE, 2),
+                        round((piece_start_sample + len(piece)) / SAMPLE_RATE, 2),
+                        text,
                     )
+                    segments.append(segment)
+                    if segment_callback is not None:
+                        segment_callback(segment)
             if progress_callback is not None:
                 now = time.monotonic()
                 # 第一段解码完就回报一次，别让用户先等一个心跳周期。

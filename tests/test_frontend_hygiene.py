@@ -403,9 +403,54 @@ def test_preview_playback_follows_the_task_transcript_like_the_result_player() -
     assert "previewFollowsTaskTranscript()" in bind, "预览播放没先校验是不是同一条视频"
     assert "bindPreviewVideoEvents();" in SCRIPT, "预览播放器没绑时间轴跟读"
     guard = SCRIPT.split("function previewFollowsTaskTranscript(", 1)[1].split("\n}\n", 1)[0]
-    assert "transcriptRows.length" in guard and "previewIsInResult()" in guard
+    assert "transcriptRows.length" in guard and "previewHasContent()" in guard
+    assert "currentSourceUrl || currentTaskSourceUrl" in guard, (
+        "任务进行中 currentSourceUrl 还是空的，跟读会一直失效"
+    )
     assert "biliVideoId(" in guard and "biliPageNumber(" in guard, "分 P 不同也在跟字幕"
     assert "comparableUrl(" in guard, "短链没有 BV 号时退不回 URL 比较"
+
+
+def test_live_transcript_streams_segments_while_transcribing() -> None:
+    """用户要求「转了多少就展示多少」：轮询到 live_transcript 就增量追加到字幕栏。
+
+    这里钉的是增量合并的三条底线：按 run 号识别新一轮转写（换分 P / 重转要清空）、
+    按 i 只追加没见过的段、正文只走 textContent（引擎产出的文本不拼 HTML）。
+    """
+    assert 'id="previewSubtitleList"' in PAGE, "没有可以流式写入的字幕栏"
+    assert ".live-transcript-line" in STYLE, "实时字幕行没有样式"
+    for name in (
+        "resetLiveTranscript",
+        "appendLiveTranscriptRows",
+        "renderLiveTranscript",
+        "maybeFillTranscriptPanelFromFile",
+        "updateLiveTranscript",
+    ):
+        assert f"function {name}(" in SCRIPT, f"缺少 {name}"
+
+    render = re.search(r"function renderLiveTranscript\(.*?\n\}", SCRIPT, re.S)
+    assert render, "没有实时字幕的合并逻辑"
+    body = render.group(0)
+    assert "live.segments" in body and "nextIndex" in body and "live.run" in body
+    assert "resetLiveTranscript()" in body, "换一轮转写没有清空旧字幕"
+
+    append = re.search(r"function appendLiveTranscriptRows\(.*?\n\}", SCRIPT, re.S)
+    assert append and "textContent = text" in append.group(0), "字幕正文必须走 textContent"
+    assert "innerHTML" not in append.group(0), "引擎产出的字幕不能拼进 HTML"
+    assert "transcriptRows.push(" in append.group(0), "实时行没登记进 transcriptRows，播放时无法高亮"
+    assert "scrollLiveTranscriptToBottom" in append.group(0)
+    assert "previewFollowsTaskTranscript()" in append.group(0), (
+        "播放跟随时新字幕仍会滚到底部，正在看的那句会被顶走"
+    )
+    highlight = re.search(r"function highlightTranscriptAt\(.*?\n\}", SCRIPT, re.S)
+    assert highlight and "scrollLiveTranscriptRowIntoView" in highlight.group(0), (
+        "高亮行没有滚进视野，字幕不会跟着视频走"
+    )
+
+    poll = re.search(r"async function pollTask\(.*?\n\}", SCRIPT, re.S)
+    assert poll and "updateLiveTranscript(task)" in poll.group(0), (
+        "轮询到转写进度却没有推进实时字幕"
+    )
 
 
 def test_link_history_is_rendered_by_the_page_not_the_browser() -> None:

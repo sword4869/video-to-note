@@ -501,6 +501,35 @@ def test_transcribe_consumes_all_segments_without_cancel(tmp_path: Path) -> None
     assert [s.text for s in result["segments"]] == [f"段{i}" for i in range(10)]
 
 
+def test_transcribe_streams_each_segment_through_segment_callback(
+    tmp_path: Path,
+) -> None:
+    """每产出一段就回调一次：界面靠它边转边展示，不能等整段音频跑完。"""
+    seen: list[tuple[float, float, str]] = []
+
+    def segments():
+        for i in range(3):
+            yield _FakeSegment(float(i), float(i + 1), f"段{i}")
+            # 下一段还没取出来时，上一段的回调必须已经到了
+            assert [item[2] for item in seen] == [f"段{k}" for k in range(i + 1)]
+
+    transcriber = _transcriber_with_fake_model(tmp_path, segments)
+    result = transcriber._transcribe_sync(
+        tmp_path / "audio.mp3",
+        "base",
+        False,
+        None,
+        None,
+        segment_callback=lambda segment: seen.append(
+            (segment.start, segment.end, segment.text)
+        ),
+    )
+
+    assert seen == [(0.0, 1.0, "段0"), (1.0, 2.0, "段1"), (2.0, 3.0, "段2")]
+    # 增量回调不能改变最终返回值：整份转录照旧一次交回
+    assert [s.text for s in result["segments"]] == [f"段{i}" for i in range(3)]
+
+
 def test_transcribe_aborts_between_segments_when_cancelled(
     tmp_path: Path,
 ) -> None:

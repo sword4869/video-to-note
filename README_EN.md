@@ -83,6 +83,7 @@ The portable build starts the local service and stays in the system tray. The fi
 - 🇨🇳 **Bilibili integration**: fetches Bilibili AI captions after sign-in, with QR-code credential import in the UI; falls back to the open API when the video page is risk-controlled.
 - 🎵 **Douyin single-link integration**: handles public share links directly and can retry after manual verification in an isolated local browser.
 - 🧾 **Real timestamps**: keeps segment start and end times from captions or Whisper instead of asking the model to invent them.
+- 📝 **Live transcript**: speech segments and merged hard-subtitle lines appear in the subtitle column next to the preview as soon as they are produced, and a new page or retry starts a fresh stream instead of mixing two sources.
 - 🧠 **Long-transcript handling**: chunks, summarizes, and reduces long material while keeping context pressure under control.
 - 🖼️ **Multiple exports**: Markdown, HTML, JSON, plain text, and PNG, with optional video screenshots as note attachments.
 - 🤖 **Raw material for agents**: a connected agent can stop at the timestamped transcript — no LLM call and no API key for this machine, and it writes the notes in its own structure and style.

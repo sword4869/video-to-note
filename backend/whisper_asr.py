@@ -111,6 +111,7 @@ class WhisperTranscriber:
         cancel_event: threading.Event | None = None,
         progress_callback: Callable[[float, float], None] | None = None,
         download_progress_callback: DownloadProgressCallback | None = None,
+        segment_callback: Callable[[TranscriptSegment], None] | None = None,
     ) -> dict:
         """转写音视频文件。
 
@@ -124,6 +125,10 @@ class WhisperTranscriber:
 
         download_progress_callback：所选模型未缓存、需要先下载时，
         由下载线程按文件回报字节进度；已缓存时不会被调用。
+
+        segment_callback(TranscriptSegment)：每产出一段就立刻回调一次，
+        让任务层能把已经转好的字幕先展示出来，不用等整段音频跑完。
+        同样在工作线程里调用，任务层自行保证线程安全。
         """
         try:
             return await asyncio.to_thread(
@@ -135,6 +140,7 @@ class WhisperTranscriber:
                 cancel_event,
                 progress_callback,
                 download_progress_callback,
+                segment_callback,
             )
         except TranscriptionCancelledError as exc:
             raise asyncio.CancelledError("转写已被用户取消") from exc
@@ -148,6 +154,7 @@ class WhisperTranscriber:
         cancel_event: threading.Event | None = None,
         progress_callback: Callable[[float, float], None] | None = None,
         download_progress_callback: DownloadProgressCallback | None = None,
+        segment_callback: Callable[[TranscriptSegment], None] | None = None,
     ) -> dict:
         # Hugging Face 直连在国内网络常超时，默认走 hf-mirror.com 镜像；
         # 可通过环境变量 HF_ENDPOINT 覆盖（切回官方源或自建镜像）。
@@ -226,11 +233,12 @@ class WhisperTranscriber:
                 last_beat = time.monotonic()
                 progress_callback(float(item.end), float(info.duration or 0))
             if item.text.strip():
-                segments.append(
-                    TranscriptSegment(
-                        float(item.start), float(item.end), item.text.strip()
-                    )
+                segment = TranscriptSegment(
+                    float(item.start), float(item.end), item.text.strip()
                 )
+                segments.append(segment)
+                if segment_callback is not None:
+                    segment_callback(segment)
         return {
             "text": " ".join(item.text for item in segments),
             "segments": segments,

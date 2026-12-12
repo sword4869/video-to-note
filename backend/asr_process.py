@@ -90,6 +90,7 @@ async def run_in_child(
     cancel_event: Any = None,
     progress_callback: Callable[[float, float], None] | None = None,
     download_progress_callback: Callable[[int, int, str, int, int], None] | None = None,
+    segment_callback: Callable[[TranscriptSegment], None] | None = None,
 ) -> dict[str, Any]:
     """在工人进程里转写一个文件，事件照原样回传给主程序的回调。"""
     job = {
@@ -178,6 +179,20 @@ async def run_in_child(
                         int(event.get("index") or 0),
                         int(event.get("count") or 0),
                     )
+            elif kind == "segment":
+                # 逐段回传：主程序收到一段就能先展示一段，不用等 done 里的整份转录。
+                if segment_callback:
+                    try:
+                        segment_callback(
+                            TranscriptSegment(
+                                float(event.get("start") or 0.0),
+                                float(event.get("end") or 0.0),
+                                str(event.get("text") or ""),
+                            )
+                        )
+                    except (TypeError, ValueError):
+                        # 单条畸形事件不该把整次转写判失败：done 里还有完整结果兜底
+                        continue
             elif kind == "cancelled":
                 cancelled = True
                 break
@@ -361,6 +376,18 @@ def child_main() -> int:
             }
         )
 
+    def report_segment(segment: TranscriptSegment) -> None:
+        # 一段一行：主程序收到就能渲染，不必等整份 done 事件（大音频要跑几分钟）
+        data = segment.to_dict() if isinstance(segment, TranscriptSegment) else dict(segment)
+        _emit(
+            {
+                "event": "segment",
+                "start": data.get("start", 0.0),
+                "end": data.get("end", 0.0),
+                "text": data.get("text", ""),
+            }
+        )
+
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
@@ -373,6 +400,7 @@ def child_main() -> int:
                 cancel_event,
                 report,
                 download_progress_callback=report_download,
+                segment_callback=report_segment,
             )
         )
     except TranscriptionCancelledError:

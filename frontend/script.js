@@ -302,6 +302,19 @@ function bindEvents() {
         openSettingsModal('bili');
         startBiliLogin();
     });
+    // 实时字幕默认跟到最新一行；用户往上翻看旧字幕时先别抢滚动位置。
+    // 程序自己滚（跟最新 / 跟播放位置）不算用户操作，否则播放跟读会把 follows 关掉。
+    const liveSubtitleList = byId('previewSubtitleList');
+    if (liveSubtitleList) {
+        liveSubtitleList.addEventListener('scroll', () => {
+            if (Date.now() - liveTranscriptState.programmaticScrollAt < 150) return;
+            const gap = liveSubtitleList.scrollHeight
+                - liveSubtitleList.scrollTop
+                - liveSubtitleList.clientHeight;
+            liveTranscriptState.follows = gap < 48;
+            liveTranscriptState.manualScrollUntil = Date.now() + 8000;
+        });
+    }
     bindListener('previewPage', 'change', () => {
         if (!previewUrl) return;
         resolvePreview(previewUrl, Number(byId('previewPage').value) || 1);
@@ -693,6 +706,7 @@ async function openRecentTask(taskId) {
         const task = await readResponse(response, '读取任务失败');
         resetTaskView();
         currentTaskId = taskId;
+        currentTaskSourceUrl = typeof task.source_url === 'string' ? task.source_url : '';
         if (task.source_url) {
             byId('sourceType').value = 'url';
             byId('videoUrl').value = task.source_url;
@@ -710,6 +724,7 @@ async function openRecentTask(taskId) {
         renderTaskAdvisory(task.advisory);
         if (Array.isArray(task.logs)) updateLogs(task.logs);
         maybeShowAsrModelAdvice(task);
+        updateLiveTranscript(task);
 
         if (task.status === 'completed') {
             await completeTask(task.result, task.elapsed_seconds, task.download_name, task);
@@ -3316,6 +3331,9 @@ async function pollTask(taskId) {
         );
         const task = await readResponse(response, '读取任务状态失败');
         pollErrorCount = 0;
+        currentTaskSourceUrl = typeof task.source_url === 'string'
+            ? task.source_url
+            : currentTaskSourceUrl;
         syncElapsedTimer(task.elapsed_seconds);
         byId('networkState').textContent = task.step === 6
             ? task.progress_message || '模型正在生成笔记'
@@ -3327,6 +3345,7 @@ async function pollTask(taskId) {
         renderTaskAdvisory(task.advisory);
         if (Array.isArray(task.logs) && task.logs.length) updateLogs(task.logs);
         maybeShowAsrModelAdvice(task);
+        updateLiveTranscript(task);
 
         if (task.status === 'completed') {
             await completeTask(task.result, task.elapsed_seconds, task.download_name, task);
@@ -3417,9 +3436,12 @@ function resetTaskView() {
     currentDownloadName = '';
     currentMedia = null;
     currentSourceUrl = '';
+    currentTaskSourceUrl = '';
     resetResultPlayer();
     transcriptRows = [];
     activeTranscriptRow = null;
+    liveTranscriptState.finalTaskId = null;
+    resetLiveTranscript();
     const mediaPanel = byId('resultMediaPanel');
     if (mediaPanel) mediaPanel.hidden = true;
     setTranscriptTaskView(false);
@@ -3460,6 +3482,7 @@ async function completeTask(result, elapsedSeconds = null, downloadName = '', ta
     currentDownloadName = typeof downloadName === 'string' ? downloadName.trim() : '';
     stopElapsedTimer(elapsedSeconds ?? result?.processing_seconds ?? null);
     if (!await showResult(result, taskContext)) return;
+    markLiveTranscriptFinished();
     setTaskActive(false);
     updateProgress(100);
     updateStep(7);
@@ -3981,6 +4004,9 @@ function renderTranscript(content, text) {
 // 面板先停在占位态，点「加载并播放」或字幕时间才解析。
 let currentMedia = null;
 let currentSourceUrl = '';
+// 任务进行中 result 还没落地，currentSourceUrl 仍是空的；这里先记下任务自身的来源，
+// 让预览播放器在转写过程中也能判断「这是不是同一条视频」，从而跟着字幕走。
+let currentTaskSourceUrl = '';
 let resultVideoPlayer = null; // dash.js 实例（只给 B 站流用）
 let resultBiliSession = null; // 已解析的预览会话
 let resultBiliResolving = null; // 正在解析的 Promise：连点几行时间轴时只解析一次
@@ -4896,6 +4922,210 @@ function setPreviewSubtitlesExpanded(expanded) {
     toggle.title = expanded ? '收起字幕栏（视频尺寸不变）' : '展开字幕栏（视频尺寸不变）';
 }
 
+// ---- 实时字幕：引擎每转完一段就推进预览右侧的字幕栏 ----
+// 后端 task.live_transcript 只带最近 200 段（轮询不搬运整篇），用 run 号区分转写轮次
+// （换分 P、paraformer 重转都会换号），用每段的 i 做增量合并。已经渲染过的行留在页面上，
+// 窗口滑走也不影响阅读。
+const LIVE_SUBTITLE_EMPTY = '还没有字幕。开始转写后，这里会逐段显示带时间轴的字幕。';
+let liveTranscriptState = {
+    run: null,
+    nextIndex: 0,
+    rows: 0,
+    follows: true,
+    finalTaskId: null,
+    // 多分 P 时当前实时列表属于哪一页（"分 P 2"），播放跟读要先对页码
+    pageLabel: '',
+    // 程序滚动和用户滚动要分开：否则播放跟随时滚上去会被当成「用户想翻旧字幕」，
+    // 之后新字幕就再也不跟到底了。
+    programmaticScrollAt: 0,
+    manualScrollUntil: 0,
+};
+
+function liveTranscriptClock(seconds) {
+    // 与后端 transcript.md 的 [MM:SS] / [HH:MM:SS] 同一种口径，成稿前后看着是同一套时间
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    return hours
+        ? `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+        : `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function setLiveTranscriptScrollTop(value) {
+    const list = byId('previewSubtitleList');
+    if (!list) return;
+    liveTranscriptState.programmaticScrollAt = Date.now();
+    list.scrollTop = Math.max(0, Number(value) || 0);
+}
+
+function scrollLiveTranscriptToBottom() {
+    const list = byId('previewSubtitleList');
+    if (!list) return;
+    setLiveTranscriptScrollTop(list.scrollHeight);
+}
+
+// 播放跟读：只动字幕栏自己的 scrollTop，不用 scrollIntoView——那会把整页也带着滚。
+function scrollLiveTranscriptRowIntoView(row) {
+    if (!row || !row.el) return;
+    const list = byId('previewSubtitleList');
+    if (!list || !list.contains(row.el)) return;
+    // 用户刚手动翻过：先让他看几秒，别立刻被播放位置拽回去
+    if (Date.now() < liveTranscriptState.manualScrollUntil) return;
+    const listRect = list.getBoundingClientRect();
+    const rowRect = row.el.getBoundingClientRect();
+    if (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom) return;
+    setLiveTranscriptScrollTop(list.scrollTop + (rowRect.top - listRect.top) - 8);
+}
+
+function resetLiveTranscript(hint = '等待转写开始') {
+    liveTranscriptState.run = null;
+    liveTranscriptState.nextIndex = 0;
+    liveTranscriptState.rows = 0;
+    liveTranscriptState.follows = true;
+    liveTranscriptState.pageLabel = '';
+    liveTranscriptState.programmaticScrollAt = 0;
+    liveTranscriptState.manualScrollUntil = 0;
+    // 实时行也登记在 transcriptRows 里（高亮/跟读共用一份），换轮次时一起摘掉
+    if (activeTranscriptRow && activeTranscriptRow.el.classList.contains('live-transcript-line')) {
+        activeTranscriptRow.el.classList.remove('is-active');
+        activeTranscriptRow = null;
+    }
+    transcriptRows = transcriptRows.filter(
+        (row) => !row.el.classList.contains('live-transcript-line')
+    );
+    const hintNode = byId('previewSubtitleHint');
+    if (hintNode) hintNode.textContent = hint;
+    const list = byId('previewSubtitleList');
+    if (!list) return;
+    const empty = document.createElement('p');
+    empty.className = 'preview-subtitle-empty';
+    empty.textContent = LIVE_SUBTITLE_EMPTY;
+    list.replaceChildren(empty);
+}
+
+function appendLiveTranscriptRows(segments) {
+    const list = byId('previewSubtitleList');
+    if (!list || !segments.length) return;
+    const fragment = document.createDocumentFragment();
+    for (const segment of segments) {
+        const text = String(segment.text || '').trim();
+        if (!text) continue;
+        const row = document.createElement('div');
+        row.className = 'transcript-line live-transcript-line';
+        const time = document.createElement('time');
+        time.textContent = `[${liveTranscriptClock(segment.start)}]`;
+        const body = document.createElement('span');
+        body.textContent = text;
+        row.append(time, body);
+        fragment.append(row);
+        // 播放器跟读靠 transcriptRows：实时行不登记进去，timeupdate 就找不到可高亮的行
+        transcriptRows.push({
+            start: Math.max(0, Number(segment.start) || 0),
+            end: Math.max(0, Number(segment.end) || Number(segment.start) || 0),
+            el: row,
+        });
+        liveTranscriptState.rows += 1;
+    }
+    if (!fragment.childNodes.length) return;
+    const empty = list.querySelector('.preview-subtitle-empty');
+    if (empty) empty.remove();
+    list.append(fragment);
+    // 预览正播着同一条视频时，滚动位置交给播放进度（highlightTranscriptAt），
+    // 否则新字幕一直抢占到底部，正在看的那一句会被顶走；没有播放器时才跟最新一行。
+    const followsPlayback = previewFollowsTaskTranscript();
+    if (liveTranscriptState.follows && !followsPlayback) {
+        scrollLiveTranscriptToBottom();
+    } else if (followsPlayback) {
+        // 暂停在某一秒时新字幕也可能到达：立刻按当前播放位置补一次高亮，不必等下一次 timeupdate
+        const previewVideo = byId('previewVideo');
+        if (previewVideo && Number.isFinite(previewVideo.currentTime)) {
+            highlightTranscriptAt(previewVideo.currentTime);
+        }
+    }
+}
+
+// 转写中的增量推送：按 run / i 合并，返回 true 表示这次有实时字幕可用。
+// 转写结束、进入截图或生成笔记后只把提示改成「转写完成」，不再追加；
+// 完成后也把最后一批字幕留在栏里，旁边有播放器时还能对着看。
+function renderLiveTranscript(task) {
+    const live = task && task.live_transcript;
+    if (!task || task.status !== 'processing') return false;
+    if (!live || !Array.isArray(live.segments)) return false;
+    const run = Number(live.run) || 0;
+    const total = Number(live.total) || live.segments.length;
+    const first = live.segments.length
+        ? Number(live.segments[0].i) || 0
+        : liveTranscriptState.nextIndex;
+    if (liveTranscriptState.run !== run || first > liveTranscriptState.nextIndex) {
+        // 新一轮转写，或打开页面时已经错过窗口：清空重来，别把不同轮次的字幕拼在一起
+        resetLiveTranscript();
+        liveTranscriptState.run = run;
+        liveTranscriptState.nextIndex = 0;
+    }
+    appendLiveTranscriptRows(
+        live.segments.filter((segment) => Number(segment.i) >= liveTranscriptState.nextIndex)
+    );
+    liveTranscriptState.nextIndex = Math.max(liveTranscriptState.nextIndex, total);
+    const hint = byId('previewSubtitleHint');
+    if (hint) {
+        const page = String(live.page_label || '').trim();
+        liveTranscriptState.pageLabel = page;
+        const clock = Number(live.position) > 0 ? liveTranscriptClock(live.position) : '';
+        // 硬字幕是逐帧 OCR，说「识别中」；转写完进入截图 / 大模型阶段就改口「转写完成」
+        const recognizing = page === '硬字幕';
+        const state = Number(task.step) >= 5 ? '转写完成' : (recognizing ? '识别中' : '转写中');
+        hint.textContent = [
+            page,
+            state,
+            total > 0 ? `${total} 段` : '',
+            state !== '转写完成' && clock ? `到 ${clock}` : '',
+        ].filter(Boolean).join(' · ');
+    }
+    return true;
+}
+
+// 平台字幕 / 复用转录这类没有逐段事件的路线：等 transcript.json 落盘后（第 5 步
+// 之前已经写好）一次性把成稿填进同一块字幕栏，别让它一直空着。
+function maybeFillTranscriptPanelFromFile(task) {
+    if (!task || task.status !== 'processing' || Number(task.step) < 5) return;
+    if (!currentTaskId || liveTranscriptState.finalTaskId === currentTaskId) return;
+    if (liveTranscriptState.rows > 0) return;
+    const taskId = currentTaskId;
+    liveTranscriptState.finalTaskId = taskId;
+    fetch(`${API_BASE}/task/${encodeURIComponent(taskId)}/transcript?output_format=json`, {
+        cache: 'no-store'
+    })
+        .then((response) => readResponse(response, '读取转录失败'))
+        .then((data) => {
+            if (currentTaskId !== taskId || liveTranscriptState.rows > 0) return;
+            const segments = Array.isArray(data.segments) ? data.segments : [];
+            appendLiveTranscriptRows(segments);
+            liveTranscriptState.nextIndex = segments.length;
+            const hint = byId('previewSubtitleHint');
+            if (hint) hint.textContent = `转写完成 · ${segments.length} 段`;
+        })
+        .catch(() => {
+            // 失败不打扰用户：只是字幕栏空着，任务本身的日志里有真正的原因
+            if (liveTranscriptState.finalTaskId === taskId) {
+                liveTranscriptState.finalTaskId = null;
+            }
+        });
+}
+
+function updateLiveTranscript(task) {
+    if (renderLiveTranscript(task)) return;
+    maybeFillTranscriptPanelFromFile(task);
+}
+
+// 结果已落地时最后一个轮询可能已经是 completed，renderLiveTranscript 不再跑；
+// 这里补一句收尾，别让字幕栏标题停在「识别中 · 到 03:20」。
+function markLiveTranscriptFinished() {
+    if (liveTranscriptState.rows <= 0) return;
+    const hint = byId('previewSubtitleHint');
+    if (hint) hint.textContent = `转写完成 · ${liveTranscriptState.rows} 段`;
+}
+
 // restoreFocus：用户自己点「停止」/ Esc 时把焦点还给播放键；任务换了结果时静默停止。
 // 舞台本身不消失：清空后回到「还没有视频」的样子，播放器与字幕栏继续摆在那里。
 function closeLinkPreview({ restoreFocus = true } = {}) {
@@ -5133,6 +5363,8 @@ function setPreviewStageFlags({ busy = false, failed = false } = {}) {
 }
 
 // 正在播到哪一行就高亮哪一行：读字幕稿时不用自己找位置。
+// 实时字幕栏还要把这一行滚进视野——转写速度通常快于播放，不滚的话看到的永远是最新一句，
+// 跟正在播的画面完全对不上。
 function highlightTranscriptAt(seconds) {
     if (!transcriptRows.length) return;
     let low = 0;
@@ -5150,7 +5382,10 @@ function highlightTranscriptAt(seconds) {
     if (found === activeTranscriptRow) return;
     if (activeTranscriptRow) activeTranscriptRow.el.classList.remove('is-active');
     activeTranscriptRow = found;
-    if (activeTranscriptRow) activeTranscriptRow.el.classList.add('is-active');
+    if (activeTranscriptRow) {
+        activeTranscriptRow.el.classList.add('is-active');
+        scrollLiveTranscriptRowIntoView(activeTranscriptRow);
+    }
 }
 
 // 笔记正文里的 [MM:SS] / [起-终] 也做成可点击：它们才是"看到某个观点想回去听"的入口。
@@ -5233,17 +5468,26 @@ function comparableUrl(value) {
 }
 
 function previewFollowsTaskTranscript() {
-    if (!transcriptRows.length || !previewIsInResult()) return false;
+    // 任务进行中 currentSourceUrl 还是空的（result 没落地），退到任务自身的来源做比较：
+    // 只要预览播的确实是这条任务的视频，转写过程中也要跟读，而不是等结果出来才跟。
+    const taskUrl = currentSourceUrl || currentTaskSourceUrl;
+    if (!transcriptRows.length || !previewHasContent() || !taskUrl) return false;
     const previewId = (previewSession && previewSession.bvid) || biliVideoId(previewUrl);
-    const taskId = biliVideoId(currentSourceUrl);
+    const taskId = biliVideoId(taskUrl);
     if (previewId && taskId) {
         if (previewId !== taskId) return false;
     } else {
         const previewUrlKey = comparableUrl(previewUrl);
-        if (!previewUrlKey || previewUrlKey !== comparableUrl(currentSourceUrl)) return false;
+        if (!previewUrlKey || previewUrlKey !== comparableUrl(taskUrl)) return false;
     }
     const previewPage = Number(previewSession && previewSession.page) || 0;
-    return !previewPage || previewPage === biliPageNumber(currentSourceUrl);
+    if (!previewIsInResult()) {
+        // 多分 P 任务进行中时字幕栏只装当前这一页：预览停在别的 P 上就别拿这一页的
+        // 秒数去高亮那一页的画面（合成稿的结果页仍按原来的整条时间轴处理）。
+        const livePage = Number((liveTranscriptState.pageLabel.match(/分 P (\d+)/) || [])[1]);
+        if (livePage && previewPage && previewPage !== livePage) return false;
+    }
+    return !previewPage || previewPage === biliPageNumber(taskUrl);
 }
 
 function bindPreviewVideoEvents() {

@@ -137,6 +137,9 @@ LARGE_UPLOAD_EXTRACT_MB = int(os.getenv("LARGE_UPLOAD_EXTRACT_MB", "300"))
 LARGE_UPLOAD_EXTRACT_BYTES = LARGE_UPLOAD_EXTRACT_MB * 1024 * 1024
 MAX_CONCURRENT_TASKS = max(1, int(os.getenv("MAX_CONCURRENT_TASKS", "1")))
 TASK_HISTORY_LIMIT = max(10, int(os.getenv("TASK_HISTORY_LIMIT", "100")))
+# 任务状态接口只搬运最近这么多段实时字幕：前端每 2 秒轮询一次，整篇转录反复传太重；
+# 更早的段用户已经收到并留在页面上，这里只保证窗口内的增量不会断。
+LIVE_TRANSCRIPT_WINDOW = 200
 ALLOWED_MEDIA_SUFFIXES = {
     ".mp3",
     ".m4a",
@@ -399,6 +402,7 @@ async def run_transcription(
     cancel_event: Any,
     progress_callback: Any = None,
     download_progress_callback: Any = None,
+    segment_callback: Any = None,
 ) -> dict:
     """转写入口：打包版交给工人子进程，源码版在原进程里跑。
 
@@ -407,6 +411,9 @@ async def run_transcription(
 
     download_progress_callback：模型未缓存时由转写引擎回报下载字节进度，
     走子进程时由工人用独立的 download 事件送回（不能和转写心跳混在一起）。
+
+    segment_callback：每转完一段就回调一次，用于边转边展示字幕；走子进程时
+    由工人用 segment 事件送回。
     """
     if asr_process.use_child_process():
         return await asr_process.run_in_child(
@@ -417,6 +424,7 @@ async def run_transcription(
             cancel_event,
             progress_callback,
             download_progress_callback=download_progress_callback,
+            segment_callback=segment_callback,
         )
     return await run_transcription_local(
         media_path,
@@ -426,6 +434,7 @@ async def run_transcription(
         cancel_event,
         progress_callback,
         download_progress_callback=download_progress_callback,
+        segment_callback=segment_callback,
     )
 
 
@@ -437,6 +446,7 @@ async def run_transcription_local(
     cancel_event: Any,
     progress_callback: Any = None,
     download_progress_callback: Any = None,
+    segment_callback: Any = None,
 ) -> dict:
     """按所选模型路由转写引擎：paraformer-zh 走 sherpa-onnx，其余走 faster-whisper。
 
@@ -445,6 +455,8 @@ async def run_transcription_local(
 
     download_progress_callback 只对 faster-whisper 有意义：paraformer 的模型
     下载由独立的模型下载任务负责，不在转写时发生。
+
+    segment_callback(TranscriptSegment)：两条引擎都支持，逐段回调。
     """
     if model_name == "paraformer-zh":
         return await paraformer_transcriber.transcribe(
@@ -454,6 +466,7 @@ async def run_transcription_local(
             initial_prompt=title,
             cancel_event=cancel_event,
             progress_callback=progress_callback,
+            segment_callback=segment_callback,
         )
     return await transcriber.transcribe(
         media_path,
@@ -463,6 +476,7 @@ async def run_transcription_local(
         cancel_event=cancel_event,
         progress_callback=progress_callback,
         download_progress_callback=download_progress_callback,
+        segment_callback=segment_callback,
     )
 
 
@@ -491,6 +505,49 @@ def transcribe_progress_reporter(
             f"已推进到 {_clock(position)} / {total}{percent}"
         )
         loop.call_soon_threadsafe(set_progress, task, 4, "语音转写", 38, message)
+
+    return report
+
+
+def transcribe_segment_reporter(task: dict[str, Any], page_label: str = "") -> Any:
+    """转写分段回调：每转完一段就把它推进任务的实时字幕。
+
+    引擎在工作线程里逐段产出（打包版还要经工人进程转一道），和进度心跳一样
+    只能经 call_soon_threadsafe 回主循环改任务字典。每次新建 reporter 视为
+    一轮新的转写（换分 P、paraformer 重转都会重来），run 号加一、已有分段
+    清空，前端据此丢掉上一轮的字幕。
+    """
+    loop = asyncio.get_running_loop()
+    task["_live_run"] = int(task.get("_live_run") or 0) + 1
+    task["_live_segments"] = []
+    task["_live_total"] = 0
+    task["_live_page_label"] = page_label.strip()
+    task["_live_position"] = 0.0
+
+    def report(segment: TranscriptSegment) -> None:
+        text = str(getattr(segment, "text", "") or "").strip()
+        if not text:
+            return
+        start = float(getattr(segment, "start", 0.0) or 0.0)
+        end = float(getattr(segment, "end", 0.0) or 0.0)
+
+        def apply() -> None:
+            segments = task.get("_live_segments")
+            if not isinstance(segments, list):
+                segments = task["_live_segments"] = []
+            index = int(task.get("_live_total") or 0)
+            segments.append(
+                {
+                    "i": index,
+                    "start": round(start, 2),
+                    "end": round(end, 2),
+                    "text": text,
+                }
+            )
+            task["_live_total"] = index + 1
+            task["_live_position"] = end
+
+        loop.call_soon_threadsafe(apply)
 
     return report
 
@@ -1260,6 +1317,18 @@ def task_status_payload(task_id: str, task: dict[str, Any]) -> dict[str, Any]:
         manifest,
         str(task.get("output") or manifest.get("output") or "note"),
     )
+    live_segments = task.get("_live_segments")
+    if int(task.get("_live_run") or 0):
+        # 边转边看：只带最近 LIVE_TRANSCRIPT_WINDOW 段，前端按 i 做增量合并。
+        # 不落盘（persist_task_runtime 只写固定字段），避免 task.json 跟着轮询膨胀。
+        window = live_segments[-LIVE_TRANSCRIPT_WINDOW:] if isinstance(live_segments, list) else []
+        payload["live_transcript"] = {
+            "run": int(task.get("_live_run") or 0),
+            "page_label": str(task.get("_live_page_label") or ""),
+            "total": int(task.get("_live_total") or len(window)),
+            "position": float(task.get("_live_position") or 0),
+            "segments": window,
+        }
     return payload
 
 
@@ -2765,12 +2834,15 @@ async def run_hardsub_ocr(
             f"正在识别硬字幕：已扫到 {format_timestamp(position)}",
         )
 
+    # 硬字幕也是逐帧扫出来的：每合并出一句就推进实时字幕栏，别等整段扫完才出字
+    segment_callback = transcribe_segment_reporter(task, "硬字幕")
     try:
         result = await asyncio.to_thread(
             hardsub.recognize_video,
             video_path,
             should_abort=should_abort,
             progress=report,
+            segment_callback=segment_callback,
             use_cuda=use_cuda,
         )
     except Exception as error:  # noqa: BLE001 - OCR 失败只降级，不判任务失败
@@ -2995,6 +3067,9 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                         download_progress_callback=transcribe_download_reporter(
                             task, request.whisper_model, f"分 P {page.page}"
                         ),
+                        segment_callback=transcribe_segment_reporter(
+                            task, f"分 P {page.page}"
+                        ),
                     )
                     raise_if_cancel_requested(task)
                     whisper_by_page[page.page] = whisper_result
@@ -3077,6 +3152,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                     download_progress_callback=transcribe_download_reporter(
                         task, request.whisper_model
                     ),
+                    segment_callback=transcribe_segment_reporter(task),
                 )
                 raise_if_cancel_requested(task)
                 transcript_result = {
@@ -3131,6 +3207,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                     title,
                     task.get("_cancel_event"),
                     progress_callback=transcribe_progress_reporter(task, "paraformer-zh"),
+                    segment_callback=transcribe_segment_reporter(task),
                 )
                 raise_if_cancel_requested(task)
                 segments = whisper_result["segments"]

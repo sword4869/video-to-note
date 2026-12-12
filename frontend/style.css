@@ -1519,6 +1519,18 @@ input[type="checkbox"] {
 .link-preview-subtitles-body { flex: 1 1 auto; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 10px; }
 /* 还没有字幕时在整块里居中，别贴在左上角像加载失败的空白 */
 .preview-subtitle-empty { margin: auto; max-width: 340px; color: var(--text-muted); font-size: 12px; line-height: 1.8; text-align: center; }
+/* 实时字幕沿用结果区的时间轴行样式，但字幕栏窄：时间列收窄，字号小一档 */
+.link-preview-subtitles .live-transcript-line {
+    grid-template-columns: 56px minmax(0, 1fr);
+    gap: 8px;
+    padding: 4px 2px;
+    font-size: 12.5px;
+    line-height: 1.65;
+}
+.link-preview-subtitles .live-transcript-line time {
+    font-size: 11px;
+    line-height: 1.75;
+}
 /* 还没有视频：播放器位置显示用法提示，整块布局不跳；「停止」没有可停的就先不露 */
 .link-preview.is-empty .link-preview-media {
     border: 1px solid var(--border);

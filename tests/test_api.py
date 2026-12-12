@@ -1392,6 +1392,85 @@ async def test_task_status_reports_and_freezes_elapsed_time() -> None:
     main.tasks.pop(task_id, None)
 
 
+@pytest.mark.asyncio
+async def test_task_status_carries_live_transcript_window() -> None:
+    """转写中每 2 秒轮询一次任务状态：实时字幕只带最近的窗口，按 i 增量合并。"""
+    task_id = "live-transcript-task"
+    task = main.new_task("processing", task_id)
+    main.tasks[task_id] = task
+    try:
+        segments = [
+            {"i": index, "start": float(index), "end": float(index + 1), "text": f"段{index}"}
+            for index in range(250)
+        ]
+        task.update(
+            _live_run=3,
+            _live_page_label="分 P 2",
+            _live_segments=segments,
+            _live_total=250,
+            _live_position=249.0,
+        )
+
+        payload = await main.get_task_status(task_id)
+        live = payload["live_transcript"]
+        assert live["run"] == 3
+        assert live["page_label"] == "分 P 2"
+        assert live["total"] == 250
+        assert live["position"] == 249.0
+        assert len(live["segments"]) == main.LIVE_TRANSCRIPT_WINDOW
+        # 窗口从第 50 段开始，前 50 段前端早已收到并留在页面上
+        assert live["segments"][0]["i"] == 250 - main.LIVE_TRANSCRIPT_WINDOW
+        # 内部键不外泄
+        assert "_live_segments" not in payload
+    finally:
+        main.tasks.pop(task_id, None)
+
+
+@pytest.mark.asyncio
+async def test_segment_reporter_accumulates_and_resets_per_run() -> None:
+    """引擎的逐段回调经 call_soon_threadsafe 落到任务上；换一轮转写要清空旧字幕。"""
+    task = main.new_task("processing", "live-reporter-task")
+    reporter = main.transcribe_segment_reporter(task, "分 P 2")
+
+    reporter(TranscriptSegment(0.0, 1.5, " 你好 "))
+    reporter(TranscriptSegment(1.5, 2.0, "世界"))
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    assert task["_live_total"] == 2
+    assert [(item["i"], item["start"], item["end"], item["text"]) for item in task["_live_segments"]] == [
+        (0, 0.0, 1.5, "你好"),
+        (1, 1.5, 2.0, "世界"),
+    ]
+    assert task["_live_page_label"] == "分 P 2"
+    assert task["_live_position"] == 2.0
+
+    # 同一任务换分 P / paraformer 重转：run 加一，旧分段不能混进新字幕
+    main.transcribe_segment_reporter(task, "分 P 3")
+    assert task["_live_run"] == 2
+    assert task["_live_segments"] == []
+    assert task["_live_total"] == 0
+    assert task["_live_page_label"] == "分 P 3"
+
+
+def test_live_transcript_is_not_persisted_to_task_json(tmp_path, monkeypatch) -> None:
+    """实时字幕只在内存里：轮询会反复落盘运行状态，把整篇字幕塞进 task.json 只会让它膨胀。"""
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    task_id = "live-persist-task"
+    (tmp_path / task_id).mkdir()
+    task = main.new_task("processing", task_id)
+    task["_live_segments"] = [{"i": 0, "start": 0.0, "end": 1.0, "text": "你好"}]
+    task["_live_total"] = 1
+    main.tasks[task_id] = task
+    try:
+        main.persist_task_runtime(task_id)
+        payload = json.loads((tmp_path / task_id / "task.json").read_text(encoding="utf-8"))
+        assert "live_transcript" not in payload.get("runtime", {})
+        assert "你好" not in json.dumps(payload, ensure_ascii=False)
+    finally:
+        main.tasks.pop(task_id, None)
+
+
 def test_restore_tasks_marks_interrupted_and_loads_completed(monkeypatch, tmp_path) -> None:
     interrupted_id = "interrupted-task"
     interrupted_dir = tmp_path / interrupted_id
@@ -1696,6 +1775,7 @@ async def test_local_task_title_uses_uploaded_filename(
             cancel_event=None,
             progress_callback=None,
             download_progress_callback=None,
+            segment_callback=None,
         ):
             return {
                 "segments": [
@@ -1763,6 +1843,7 @@ async def test_transcript_only_task_archives_a_titled_transcript(
             cancel_event=None,
             progress_callback=None,
             download_progress_callback=None,
+            segment_callback=None,
         ):
             return {
                 "segments": [
@@ -1915,7 +1996,7 @@ async def test_pipeline_transcribes_missing_bilibili_page_and_merges(
         async def transcribe(
             self, media_path, model_name="base", use_gpu=False,
             initial_prompt=None, cancel_event=None, progress_callback=None,
-            download_progress_callback=None,
+            download_progress_callback=None, segment_callback=None,
         ):
             return {
                 "segments": [TranscriptSegment(0, 3, "P2语音内容")],
@@ -3307,6 +3388,7 @@ async def test_pipeline_skips_platform_subtitles_when_the_switch_is_off(
         cancel_event,
         progress_callback=None,
         download_progress_callback=None,
+        segment_callback=None,
     ):
         calls["asr"] += 1
         return {

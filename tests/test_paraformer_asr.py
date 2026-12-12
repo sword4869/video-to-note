@@ -151,6 +151,38 @@ def test_transcribe_sync_assembles_segments(
     assert result["model"] == "paraformer-zh"
 
 
+def test_transcribe_sync_streams_segments_through_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """整段解码完之前就按 VAD 片段逐段回调：界面靠它边转边显示字幕。"""
+    transcriber = ParaformerTranscriber(tmp_path / "cache")
+    monkeypatch.setattr(
+        transcriber,
+        "_ensure_models",
+        lambda cancel_event: _fake_models(
+            _FakeRecognizer(["第一句", "第二句"]), _FakePunct()
+        ),
+    )
+    audio = _fake_audio(3.0)
+    _patch_audio(monkeypatch, audio)
+    rate = paraformer_asr.SAMPLE_RATE
+    pieces = [(0, audio[:rate]), (int(rate * 1.5), audio[int(rate * 1.5) : int(rate * 2.5)])]
+    monkeypatch.setattr(transcriber, "_vad_pieces", lambda *_args, **_kw: pieces)
+    seen: list[tuple[float, float, str]] = []
+
+    result = transcriber._transcribe_sync(
+        Path("a.m4a"),
+        "paraformer-zh",
+        False,
+        None,
+        None,
+        lambda segment: seen.append((segment.start, segment.end, segment.text)),
+    )
+
+    assert seen == [(0.0, 1.0, "第一句。"), (1.5, 2.5, "第二句。")]
+    assert [(s.start, s.end, s.text) for s in result["segments"]] == seen
+
+
 def test_transcribe_sync_reports_first_progress_without_waiting_for_heartbeat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

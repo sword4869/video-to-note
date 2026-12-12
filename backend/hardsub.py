@@ -142,35 +142,60 @@ def merge_samples(
 ) -> list[TranscriptSegment]:
     """连续相似的采样合并成一句，时间区间取首末采样的覆盖范围。"""
     merged: list[TranscriptSegment] = []
-    current: FrameSample | None = None
-    current_end = 0.0
+    merger = _SegmentMerger(interval, merged.append)
+    for sample in samples:
+        merger.push(sample)
+    merger.close()
+    return merged
 
-    def flush() -> None:
-        nonlocal current
+
+class _SegmentMerger:
+    """把逐帧 OCR 文本流式合并成句：一句结束就立刻交出去。
+
+    ``merge_samples`` 和边扫边出的实时字幕共用这一份合并规则，避免两处各写一遍
+    之后时间轴/相似度判断慢慢跑偏。只在文本发生变化时 flush，所以最后的半句要由
+    :meth:`close` 收尾。
+    """
+
+    def __init__(
+        self,
+        interval: float,
+        emit: Callable[[TranscriptSegment], None],
+    ) -> None:
+        self._interval = interval
+        self._emit = emit
+        self._current: FrameSample | None = None
+        self._current_end = 0.0
+
+    def push(self, sample: FrameSample) -> None:
+        if self._current is None:
+            self._current = sample
+        elif _similar(
+            normalize_text(self._current.text), normalize_text(sample.text)
+        ):
+            # 淡入淡出会让同一句忽长忽短：保留信息更全的那份
+            if len(sample.text) > len(self._current.text):
+                self._current = FrameSample(self._current.time, sample.text)
+        else:
+            self._flush()
+            self._current = sample
+        self._current_end = sample.time + self._interval
+
+    def close(self) -> None:
+        self._flush()
+
+    def _flush(self) -> None:
+        current = self._current
         if current is None:
             return
-        merged.append(
+        self._current = None
+        self._emit(
             TranscriptSegment(
                 start=round(max(0.0, current.time), 2),
-                end=round(max(current_end, current.time + interval), 2),
+                end=round(max(self._current_end, current.time + self._interval), 2),
                 text=current.text,
             )
         )
-        current = None
-
-    for sample in samples:
-        if current is None:
-            current = sample
-        elif _similar(normalize_text(current.text), normalize_text(sample.text)):
-            # 淡入淡出会让同一句忽长忽短：保留信息更全的那份
-            if len(sample.text) > len(current.text):
-                current = FrameSample(current.time, sample.text)
-        else:
-            flush()
-            current = sample
-        current_end = sample.time + interval
-    flush()
-    return merged
 
 
 def evaluate(
@@ -208,14 +233,26 @@ def recognize_video(
     ocr_engine: RapidOcrEngine | None = None,
     should_abort: Callable[[], bool] | None = None,
     progress: Callable[[float, float], None] | None = None,
+    segment_callback: Callable[[TranscriptSegment], None] | None = None,
     use_cuda: bool = False,
 ) -> HardSubResult:
-    """整段视频跑一遍硬字幕识别。取消/异常由调用方兜住。"""
+    """整段视频跑一遍硬字幕识别。取消/异常由调用方兜住。
+
+    segment_callback：每合并出一句完整的字幕就回调一次。OCR 是逐帧扫的，等整段
+    扫完再一次性返回时，界面上几分钟都没有字；回调让任务层能边扫边展示。
+    """
     engine = ocr_engine or default_engine
-    samples: list[FrameSample] = []
+    segments: list[TranscriptSegment] = []
     sampled = 0
     text_frames = 0
     last_time = 0.0
+
+    def emit(segment: TranscriptSegment) -> None:
+        segments.append(segment)
+        if segment_callback is not None:
+            segment_callback(segment)
+
+    merger = _SegmentMerger(interval, emit)
     for timestamp, frame in iter_sampled_frames(
         video_path, interval=interval, should_abort=should_abort
     ):
@@ -227,11 +264,11 @@ def recognize_video(
         text = join_blocks(texts)
         if text:
             text_frames += 1
-            samples.append(FrameSample(timestamp, text))
+            merger.push(FrameSample(timestamp, text))
         if progress is not None:
             progress(timestamp, 0.0)
+    merger.close()
 
-    segments = merge_samples(samples, interval=interval)
     duration = last_time + interval if sampled else 0.0
     accepted, metrics = evaluate(segments, duration, sampled, text_frames)
     reason = ""

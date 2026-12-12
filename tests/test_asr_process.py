@@ -29,6 +29,23 @@ print(json.dumps({"event": "done", "result": {
 }}), flush=True)
 """
 
+# 真工人在转写过程中逐段发 segment 事件，最后才发 done：主程序不用等整份结果回来
+# 就能先把字幕推给界面。
+STREAM_SCRIPT = """
+import json, sys
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stdin.readline()
+for i in range(2):
+    print(json.dumps({"event": "segment", "start": float(i), "end": float(i + 1),
+                      "text": "段%d" % i}, ensure_ascii=False), flush=True)
+print(json.dumps({"event": "done", "result": {
+    "segments": [{"start": 0.0, "end": 1.0, "text": "段0"},
+                 {"start": 1.0, "end": 2.0, "text": "段1"}],
+    "language": "zh", "device": "cpu", "model": "base", "requested_model": "base",
+    "duration": 2.0, "transcribe_seconds": 0.1,
+}}, ensure_ascii=False), flush=True)
+"""
+
 # 用负数退出：Windows 上这会原样变成 0xC0000005，正是 native 访问违例的退出码
 CRASH_SCRIPT = "import os; os._exit(-1073741819)"
 
@@ -112,6 +129,31 @@ async def test_run_in_child_streams_progress_and_decodes_segments(
         TranscriptSegment(0.0, 1.5, "你好"),
         TranscriptSegment(1.5, 2.0, "belle-turbo-zh"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_run_in_child_streams_segment_events_before_done(tmp_path, monkeypatch) -> None:
+    """工人逐段发 segment 事件时，主程序要一段一段地回调，而不是等 done 再一起给。"""
+    monkeypatch.setattr(asr_process, "child_command", fake_child(STREAM_SCRIPT))
+    seen: list[tuple[float, float, str]] = []
+
+    result = await asyncio.wait_for(
+        asr_process.run_in_child(
+            tmp_path / "audio.mp3",
+            "base",
+            False,
+            "某个视频",
+            None,
+            segment_callback=lambda segment: seen.append(
+                (segment.start, segment.end, segment.text)
+            ),
+        ),
+        timeout=WAIT_SECONDS,
+    )
+
+    assert seen == [(0.0, 1.0, "段0"), (1.0, 2.0, "段1")]
+    # 增量事件只是提前通知，返回值仍以 done 里的整份转录为准
+    assert [segment.text for segment in result["segments"]] == ["段0", "段1"]
 
 
 @pytest.mark.asyncio
