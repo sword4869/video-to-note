@@ -30,8 +30,9 @@ from .transcript import TranscriptSegment
 DEFAULT_INTERVAL_SECONDS = 2.0  # 底层/测试的兜底值；OCR 流水线固定传 0.5
 # 硬字幕可能只挂半秒：流水线统一 0.5 秒一帧，长视频也一样（先保证不漏字）。
 FINE_INTERVAL_SECONDS = 0.5
-# 字幕带：底部 35%。竖屏视频字幕同样在下方，比例通用。
-SUBTITLE_BAND = (0.65, 1.0)
+# 字幕带：底部 45%。旧值 0.65 会把字幕字形顶部裁掉（低分辨率预览尤其明显），
+# OCR 因此把「完善」读成「元善」、把「我」读成「找」；放宽到 0.55 后同一帧能稳定读对。
+SUBTITLE_BAND = (0.55, 1.0)
 MIN_BAND_HEIGHT = 40
 MIN_SCORE = 0.5
 SIMILARITY_THRESHOLD = 0.82

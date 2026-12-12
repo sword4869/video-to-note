@@ -17,10 +17,10 @@ from backend.ocr import OcrBlock
 from backend.transcript import TranscriptSegment
 
 
-def test_crop_subtitle_band_keeps_bottom_third() -> None:
+def test_crop_subtitle_band_keeps_subtitle_glyph_tops() -> None:
     frame = np.zeros((1000, 1920, 3), dtype=np.uint8)
     band = crop_subtitle_band(frame)
-    assert band.shape[0] == 350  # 1000 * (1 - 0.65)
+    assert band.shape[0] == 450  # 1000 * (1 - 0.55)，留出字幕字形顶部
     assert band.shape[1] == 1920
 
 
