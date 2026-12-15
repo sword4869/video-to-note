@@ -62,6 +62,123 @@ def test_merge_samples_splits_short_repeated_words() -> None:
     assert [segment.text for segment in merged] == ["好", "谢谢"]
 
 
+@pytest.mark.parametrize("first, second", [
+    ("温度设为20度", "温度设为30度"),
+    ("目标温度为-20度", "目标温度为20度"),
+    ("这里输入2.0", "这里输入20"),
+    ("执行第一阶段任务", "执行第二阶段任务"),
+    ("允许提交", "不允许提交"),
+    ("这段代码可以直接运行", "这段代码不可以直接运行"),
+    ("You should submit", "You should not submit"),
+])
+def test_merge_preserves_meaning_changes(first: str, second: str) -> None:
+    result = merge_samples([FrameSample(0, first), FrameSample(0.5, second)], 0.5)
+    assert [s.text for s in result] == [first, second]
+
+
+def test_merge_votes_fix_first_read_and_preserve_original_timing() -> None:
+    result = merge_samples([
+        FrameSample(0, "今天找们来学习", 0.92),
+        FrameSample(0.5, "今天我们来学习", 0.86),
+        FrameSample(1, "今天我们来学习。", 0.97),
+    ], 0.5)
+    assert result == [TranscriptSegment(0, 1.5, "今天我们来学习。")]
+    result = merge_samples([
+        FrameSample(0, "今天找们来学习", 0.6), FrameSample(0.5, "今天我们来学习", 0.96)
+    ], 0.5)
+    assert result[0].text == "今天我们来学习"
+
+
+def test_merge_repeated_text_splits_on_blank_or_timestamp_gap() -> None:
+    result = merge_samples([
+        FrameSample(0, "请看这里"), FrameSample(0.5, ""), FrameSample(1, "请看这里"),
+        FrameSample(10, "请看这里"),
+    ], 0.5)
+    assert [(s.start, s.end) for s in result] == [(0, 0.5), (1, 1.5), (10, 10.5)]
+
+
+def test_evaluate_rejects_static_watermark_like_text() -> None:
+    """整段只出现同一段固定文字：多半是片名/水印，不能当成字幕稿。"""
+    segments = [
+        TranscriptSegment(i, i + 2, "某某科技 版权所有") for i in range(0, 60, 2)
+    ]
+    accepted, metrics = evaluate(segments, duration=60, sampled_frames=120, text_frames=120)
+    assert accepted is False
+    assert metrics["static_text"] is True
+
+
+def test_same_subtitle_image_ignores_noise_but_not_glyph_changes() -> None:
+    base = np.zeros((60, 320, 3), dtype=np.uint8)
+    base[20:40, 40:280] = 200
+    # 编码噪声：整幅轻微偏移，仍算同一句
+    noisy = np.clip(base.astype(np.int16) + 3, 0, 255).astype(np.uint8)
+    assert hardsub._same_subtitle_image(base, noisy) is True
+    assert hardsub._same_subtitle_image(base, base.copy()) is True
+    # 数字/笔画变化只动很小一块，全图均值看不出来，必须按局部变化判不同
+    changed = base.copy()
+    changed[30:36, 150:156] = 0
+    assert hardsub._same_subtitle_image(base, changed) is False
+    assert hardsub._same_subtitle_image(base, base[:30]) is False
+
+
+def test_recognize_video_reuses_stable_frames_but_rereads_changed_glyphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """稳定后复用上一次结果；字幕笔画一变立刻重识别，并把节流情况记进指标。"""
+    base = np.zeros((100, 320, 3), dtype=np.uint8)
+    # 变化点要落在默认字幕带（底部 45%）里，否则裁剪掉就看不出差别
+    base[60:80, 100:220] = 180
+    changed = base.copy()
+    changed[70:74, 150:154] = 0
+    frames = [(t, base) for t in (0.0, 0.5, 1.0, 1.5)] + [(2.0, changed)]
+    texts = ["温度设为20度", "温度设为20度", "温度设为30度"]
+    calls: list[str] = []
+
+    monkeypatch.setattr(hardsub, "iter_sampled_frames", lambda *a, **k: iter(frames))
+
+    class FakeEngine:
+        def recognize(self, image, min_score=0.5, use_cuda=False):
+            text = texts[min(len(calls), len(texts) - 1)]
+            calls.append(text)
+            return [OcrBlock(text, 0.96, 0.0, 10.0)]
+
+    result = hardsub.recognize_video(
+        Path("dummy.mp4"), interval=0.5, ocr_engine=FakeEngine()
+    )
+
+    assert calls == ["温度设为20度", "温度设为20度", "温度设为30度"]
+    assert result.metrics["ocr_frames"] == 3
+    assert result.metrics["reused_frames"] == 2
+    assert [(s.start, s.end, s.text) for s in result.segments] == [
+        (0.0, 2.0, "温度设为20度"),
+        (2.0, 2.5, "温度设为30度"),
+    ]
+
+
+def test_frame_reuse_requires_two_trustworthy_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """低置信度或只读一次都不允许复用：宁可多识别一次，也不能把误读固化成字幕。"""
+    base = np.zeros((100, 320, 3), dtype=np.uint8)
+    frames = [(t, base) for t in (0.0, 0.5, 1.0, 1.5)]
+    scores = iter([0.55, 0.95, 0.95])
+    calls: list[float] = []
+
+    monkeypatch.setattr(hardsub, "iter_sampled_frames", lambda *a, **k: iter(frames))
+
+    class FakeEngine:
+        def recognize(self, image, min_score=0.5, use_cuda=False):
+            score = next(scores, 0.95)
+            calls.append(score)
+            return [OcrBlock("画面里的硬字幕内容", score, 0.0, 10.0)]
+
+    result = hardsub.recognize_video(
+        Path("dummy.mp4"), interval=0.5, ocr_engine=FakeEngine()
+    )
+
+    # 两次 0.95 之后才稳定，所以第 4 帧复用；第一帧 0.55 不参与建立稳定态
+    assert calls == [0.55, 0.95, 0.95]
+    assert result.metrics["reused_frames"] == 1
+
+
 def test_sample_interval_is_fixed_for_all_durations() -> None:
     """硬字幕一句可能只挂半秒：短视频、长视频都固定 0.5 秒一帧，先保证不漏字。"""
     assert hardsub.sample_interval_for(188) == 0.5
@@ -823,3 +940,179 @@ async def test_hardsub_gpu_request_is_passed_through_when_available(
 
     assert seen["use_cuda"] is True
     assert any("设备 cuda" in log for log in task["logs"])
+
+
+@pytest.mark.asyncio
+async def test_hardsub_logs_dedup_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """运行记录要说清这次真正识别了多少帧、跳过多少帧，否则调优没有依据。"""
+    task_id = "dedup-counts"
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"video")
+    task = main.new_task(status="running", task_id=task_id)
+    main.tasks[task_id] = task
+
+    def fake_recognize(video_path, **kwargs):
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 5, "画面里的硬字幕内容" * 3)],
+            sampled_frames=5,
+            text_frames=5,
+            duration=10,
+            accepted=True,
+            metrics={"characters": 90, "ocr_frames": 3, "reused_frames": 2},
+        )
+
+    monkeypatch.setattr(main.hardsub, "recognize_video", fake_recognize)
+    await main.run_hardsub_ocr(task, task_id, True, str(media), "", None, lambda: False, [], duration=10)
+
+    assert any("实际识别 3 帧" in log and "复用 2 帧" in log for log in task["logs"])
+
+
+@pytest.mark.asyncio
+async def test_hardsub_cancellation_never_turns_into_asr_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """用户取消不是「识别失败」：不能记一条降级日志再往下跑语音转写。"""
+    task_id = "ocr-cancel"
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"video")
+    task = main.new_task(status="running", task_id=task_id)
+    main.tasks[task_id] = task
+
+    def cancelled(video_path, **kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(main.hardsub, "recognize_video", cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        await main.run_hardsub_ocr(task, task_id, True, str(media), "", None, lambda: False, [], duration=10)
+    with pytest.raises(asyncio.CancelledError):
+        await main.run_hardsub_ocr(task, task_id, True, str(media), "", None, lambda: True, [], duration=10)
+
+    assert not any("将进行语音转写" in log for log in task["logs"])
+
+
+@pytest.mark.asyncio
+async def test_hardsub_suspicious_text_falls_back_to_asr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """整片重复乱码的 OCR 稿要在选源阶段就放弃，别等下游质检再报「转写异常」。"""
+    task_id = "ocr-noise"
+    media = tmp_path / "input.mp4"
+    media.write_bytes(b"video")
+    task = main.new_task(status="running", task_id=task_id)
+    main.tasks[task_id] = task
+
+    def noisy_recognize(video_path, **kwargs):
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(index * 10, index * 10 + 10, "啊" * 50) for index in range(3)],
+            sampled_frames=120,
+            text_frames=120,
+            duration=60,
+            accepted=True,
+            metrics={"characters": 150},
+        )
+
+    monkeypatch.setattr(main.hardsub, "recognize_video", noisy_recognize)
+    result = await main.run_hardsub_ocr(
+        task, task_id, True, str(media), "", None, lambda: False, [], duration=60
+    )
+
+    assert result is None
+    assert any("硬字幕内容异常" in log for log in task["logs"])
+    assert any("将进行语音转写" in log for log in task["logs"])
+
+
+@pytest.mark.asyncio
+async def test_preview_download_failure_falls_back_to_asr_and_skips_screenshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """在线预览下不动时不能把任务判死：改走语音转写，截图也跳过而不是再失败一次。"""
+    task_id = "preview-down"
+    (tmp_path / task_id).mkdir()
+    calls: list[str] = []
+
+    class FakeProcessor:
+        @staticmethod
+        def detect_source(*args, **kwargs):
+            return main.VideoSource.BILIBILI
+
+        @staticmethod
+        async def get_video_info(*args, **kwargs):
+            return {"title": "预览不可用", "source": "bilibili", "duration": 60}
+
+        @staticmethod
+        async def fetch_subtitles(*args, **kwargs):
+            return None
+
+        @staticmethod
+        async def fetch_bilibili_subtitles(*args, **kwargs):
+            return None
+
+        @staticmethod
+        async def download_preview_video(*args, **kwargs):
+            calls.append("preview")
+            raise RuntimeError("https://signed.example/preview?token=secret123")
+
+        @staticmethod
+        async def download_audio(url, task_id, cookie=None, should_abort=None, notes=None):
+            calls.append("audio")
+            path = tmp_path / task_id / "audio.m4a"
+            path.write_bytes(b"audio")
+            return path
+
+        @staticmethod
+        async def extract_frames(*args, **kwargs):
+            raise AssertionError("预览下载失败时不该再尝试截图")
+
+        @staticmethod
+        async def cleanup(value):
+            return None
+
+    async def fake_transcribe(media_path, model, use_gpu, title, cancel_event, **kwargs):
+        return {
+            "segments": [
+                TranscriptSegment(index, index + 6, "语音转写得到的口播内容示例")
+                for index in range(0, 60, 6)
+            ],
+            "language": "zh",
+            "model": model,
+            "requested_model": model,
+            "device": "cpu",
+            "duration": 60,
+        }
+
+    class FakeSummarizer:
+        def __init__(self, **kwargs):
+            pass
+
+        def describe_effort(self, reasoning_effort, style):
+            return reasoning_effort
+
+        async def generate_summary(self, *args, **kwargs):
+            return "# 预览不可用也能出稿"
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(main, "video_processor", FakeProcessor())
+    monkeypatch.setattr(main, "run_transcription", fake_transcribe)
+    monkeypatch.setattr(main, "LLMSummarizer", FakeSummarizer)
+
+    main.tasks[task_id] = main.new_task(status="running", task_id=task_id)
+    await main.process_video_task(
+        task_id,
+        main.SummarizeRequest(
+            video_url="https://www.bilibili.com/video/BV1xx411c7mD",
+            ocr_hardsub=True,
+            include_screenshots=True,
+            llm_config=main.LLMConfig(model_type="glm", api_key="test-key"),
+        ),
+    )
+
+    finished = main.tasks[task_id]
+    assert finished["status"] == "completed", finished.get("error")
+    assert calls.count("preview") == 1, "预览只应尝试一次，截图阶段不能再下"
+    assert "audio" in calls
+    assert finished["result"]["transcript_source"] == "faster_whisper"
+    assert any("预览视频下载失败" in log for log in finished["logs"])
+    assert any("跳过截图" in log for log in finished["logs"])
+    # 临时签名链接不能跟着异常文本落进任务日志
+    assert not any("secret123" in log for log in finished["logs"])

@@ -2961,25 +2961,38 @@ async def run_hardsub_ocr(
     失败（依赖缺失、视频里没有视频流、读到的字太少）都不算任务失败：记一行
     日志后交回调用方，继续走语音转写。
     """
+    def check_cancelled() -> None:
+        if should_abort() or task.get("_cancel_requested"):
+            raise asyncio.CancelledError
+
+    check_cancelled()
     set_progress(task, 3, "识别硬字幕", 22, "正在抽取画面并识别硬字幕")
     if is_local and uploaded_path:
         video_path = Path(uploaded_path)
     elif preview_path is not None:
         video_path = preview_path
     else:
-        video_path = await video_processor.download_preview_video(
-            source_url,
-            task_id,
-            cookie,
-            should_abort=should_abort,
-            notes=notes,
-        )
-        if note_fallback is not None:
-            note_fallback()
-    raise_if_cancel_requested(task)
+        try:
+            video_path = await video_processor.download_preview_video(
+                source_url, task_id, cookie, should_abort=should_abort, notes=notes,
+            )
+        except Exception as error:
+            check_cancelled()
+            # 下载异常可能包含临时签名链接或凭据，日志只写异常类型。
+            task["_ocr_preview_failed"] = True
+            task["logs"].append(f"硬字幕预览视频下载失败（{type(error).__name__}），将进行语音转写")
+            return None
+        finally:
+            if note_fallback is not None:
+                note_fallback()
+    check_cancelled()
 
     # GPU 开关同时管语音转写和画面 OCR，但 OCR 走不走上限取决于本机 CUDA 运行时
-    use_cuda = bool(use_gpu and ocr.cuda_available())
+    try:
+        use_cuda = bool(use_gpu and ocr.cuda_available())
+    except Exception:
+        check_cancelled()
+        use_cuda = False
     if use_gpu and not use_cuda:
         task["logs"].append(
             "已勾选 GPU 加速，但本机没有可用的 CUDA OCR 运行时"
@@ -3054,19 +3067,32 @@ async def run_hardsub_ocr(
             use_cuda=use_cuda,
         )
     except Exception as error:  # noqa: BLE001 - OCR 失败只降级，不判任务失败
+        check_cancelled()
         task["logs"].append(
-            f"硬字幕识别不可用（{type(error).__name__}: {error}），将进行语音转写"
+            f"硬字幕识别不可用（{type(error).__name__}: {scrub_technical_error(str(error))}），将进行语音转写"
         )
         return None
-    raise_if_cancel_requested(task)
+    check_cancelled()
 
+    if use_cuda and result.device == "cpu":
+        # GPU 建会话或推理失败时引擎已自动退回 CPU；原因只说一次，别每帧重复写。
+        reason = ocr.engine.last_cuda_error()
+        detail = f"（{type(reason).__name__}: {scrub_technical_error(str(reason))}）" if reason else ""
+        task["logs"].append(f"CUDA OCR 不可用或推理中断，已切换到 CPU 继续识别{detail}")
     task["logs"].append(
         f"硬字幕识别：采样 {result.sampled_frames} 帧，其中 {result.text_frames} 帧有文字，"
+        f"实际识别 {result.metrics.get('ocr_frames', result.sampled_frames)} 帧，"
+        f"复用 {result.metrics.get('reused_frames', 0)} 帧，"
         f"合并为 {len(result.segments)} 段 / {result.metrics.get('characters', 0)} 字，"
         f"设备 {result.device}"
     )
-    if not result.accepted:
-        task["logs"].append(f"{result.reason}，将进行语音转写")
+    if not result.accepted or not result.segments:
+        task["logs"].append(f"{result.reason or '硬字幕没有可用内容'}，将进行语音转写")
+        return None
+    # 在选择来源前做与下游一致的检查，否则异常 OCR 稿会越过 ASR 阶段直接报错。
+    quality = transcript_quality(result.segments, duration or result.duration)
+    if quality["suspicious"]:
+        task["logs"].append(f"硬字幕内容异常（{quality['suspicion']}），将进行语音转写")
         return None
     task["logs"].append(
         "已使用画面硬字幕作为转录来源（未跑语音转写）"
@@ -3533,7 +3559,9 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
             return
 
         screenshots: list[Path] = []
-        if request.include_screenshots:
+        if request.include_screenshots and task.get("_ocr_preview_failed"):
+            task["logs"].append("预览视频下载失败，跳过截图，继续生成文字笔记")
+        elif request.include_screenshots:
             set_progress(task, 5, "提取截图", 50, "正在提取低清预览截图")
             video_path = (
                 Path(uploaded_path)

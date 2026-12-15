@@ -9,14 +9,15 @@
   和长视频都按 0.5 秒取帧，优先保证不漏字，耗时随视频时长线性增长；
 - **只裁底部字幕带**：检测框少一大半，单帧耗时从整屏的约 1 秒降到约 0.4 秒，
   也顺手排除了画面中部的水印/角标；
-- **相邻相似即合并**：字幕有淡入淡出和断句变化，靠文本相似度（而非完全相等）
-  判断是不是同一句，保留更长的那种写法；
+- **先确认再复用**：稳定后才跳过相似画面，定期重识别；复用帧延长时间轴但不投票；
+- **按句投票**：相似写法按真实识别置信度累积，数字、否定和空白断句单独保护；
 - **读不够就不装成功**：覆盖率和字数不达标时回退语音转写，而不是拿半句话的
   字幕稿硬生成笔记。
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -36,18 +37,23 @@ SUBTITLE_BAND = (0.55, 1.0)
 MIN_BAND_HEIGHT = 40
 MIN_SCORE = 0.5
 SIMILARITY_THRESHOLD = 0.82
+REUSE_MIN_SCORE = 0.80  # 一帧里最不确定的文字块也要过线
+RECHECK_SECONDS = 2.0  # 即使画面不动也要定期复核，不能一直沿用上次的误读
 # 判定「确实读到了硬字幕」的门槛：字数下限 + 有文本的采样占比下限
 MIN_CHARACTERS = 20
 MIN_TEXT_COVERAGE = 0.2
 
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _NOISE_RE = re.compile(r"[\s\u3000·．.，,、。:：;；!！?？\"“”'‘’()（）\[\]【】<>《》\-—_~|/\\]+")
+_NUMBER_RE = re.compile(r"[+−-]?\d+(?:\.\d+)?%?|[零〇一二三四五六七八九十百千万亿两]+")
+_NEGATION_RE = re.compile(r"禁止|不得|不能|没有|[不没无未非否别勿禁]|\b(?:no|not|never|cannot)\b|n't\b", re.I)
 
 
 @dataclass(frozen=True)
 class FrameSample:
     time: float
     text: str
+    score: float = 1.0
 
 
 @dataclass
@@ -189,14 +195,19 @@ def normalize_text(text: str) -> str:
 def _similar(left: str, right: str) -> bool:
     if left == right:
         return True
-    if not left or not right:
+    # 必须在去标点之前检查：-20、20、2.0 不能因为归一化都变成 20 就合并。
+    left, right = (unicodedata.normalize("NFKC", s).lower() for s in (left, right))
+    if _NUMBER_RE.findall(left) != _NUMBER_RE.findall(right):
         return False
-    # 字幕逐字浮现/淡入时，前面几帧只有半句：包含关系直接算同一句
-    if left in right or right in left:
+    a, b = normalize_text(left), normalize_text(right)
+    if not a or not b:
+        return False
+    # 允许逐字补全（如“今天天气”→“今天天气不错”），不能把插入的“不”当噪声。
+    if a.startswith(b) or b.startswith(a):
         return True
-    return (
-        SequenceMatcher(None, left, right).ratio() >= SIMILARITY_THRESHOLD
-    )
+    if _NEGATION_RE.findall(left) != _NEGATION_RE.findall(right):
+        return False
+    return SequenceMatcher(None, a, b).ratio() >= SIMILARITY_THRESHOLD
 
 
 def merge_samples(
@@ -211,12 +222,22 @@ def merge_samples(
     return merged
 
 
+@dataclass
+class _Vote:
+    text: str
+    best_score: float
+    weight: float = 0.0
+
+    @property
+    def rank(self) -> tuple[float, int]:
+        return self.weight, len(self.text)
+
+
 class _SegmentMerger:
     """把逐帧 OCR 文本流式合并成句：一句结束就立刻交出去。
 
     ``merge_samples`` 和边扫边出的实时字幕共用这一份合并规则，避免两处各写一遍
-    之后时间轴/相似度判断慢慢跑偏。只在文本发生变化时 flush，所以最后的半句要由
-    :meth:`close` 收尾。
+    之后时间轴/相似度判断慢慢跑偏。只保留当前句的候选写法，换句、空白或结束就输出。
     """
 
     def __init__(
@@ -226,36 +247,51 @@ class _SegmentMerger:
     ) -> None:
         self._interval = interval
         self._emit = emit
-        self._current: FrameSample | None = None
+        self._votes: dict[str, _Vote] = {}
+        self._winner: _Vote | None = None
+        self._start = 0.0
         self._current_end = 0.0
 
-    def push(self, sample: FrameSample) -> None:
-        if self._current is None:
-            self._current = sample
-        elif _similar(
-            normalize_text(self._current.text), normalize_text(sample.text)
-        ):
-            # 淡入淡出会让同一句忽长忽短：保留信息更全的那份
-            if len(sample.text) > len(self._current.text):
-                self._current = FrameSample(self._current.time, sample.text)
-        else:
+    def push(self, sample: FrameSample, *, reused: bool = False) -> None:
+        if not sample.text.strip():
             self._flush()
-            self._current = sample
+            return
+        if reused:
+            # 只续时，不把缓存当作新的独立证据。
+            self._current_end = sample.time + self._interval
+            return
+        if self._winner and (
+            sample.time > self._current_end + self._interval * 0.5
+            or not _similar(self._winner.text, sample.text)
+        ):
+            self._flush()
         self._current_end = sample.time + self._interval
+        if not self._winner:
+            self._start = sample.time
+        key = normalize_text(sample.text)
+        vote = self._votes.get(key)
+        if vote is None:
+            vote = self._votes[key] = _Vote(sample.text, sample.score)
+        elif (sample.score, len(sample.text)) > (vote.best_score, len(vote.text)):
+            vote.text, vote.best_score = sample.text, sample.score
+        vote.weight += sample.score
+        if not self._winner or vote.rank > self._winner.rank:
+            self._winner = vote
 
     def close(self) -> None:
         self._flush()
 
     def _flush(self) -> None:
-        current = self._current
-        if current is None:
+        winner = self._winner
+        if winner is None:
             return
-        self._current = None
+        self._winner = None
+        self._votes.clear()
         self._emit(
             TranscriptSegment(
-                start=round(max(0.0, current.time), 2),
-                end=round(max(self._current_end, current.time + self._interval), 2),
-                text=current.text,
+                start=round(max(0.0, self._start), 2),
+                end=round(self._current_end, 2),
+                text=winner.text,
             )
         )
 
@@ -285,7 +321,53 @@ def evaluate(
         return False, metrics
     if coverage < MIN_TEXT_COVERAGE:
         return False, metrics
+    # 长时间只出现一条固定文字，常见于片名或水印；短片不作这种推断。
+    if duration >= 60 and coverage >= 0.8 and len({normalize_text(s.text) for s in segments}) == 1:
+        metrics["static_text"] = True
+        return False, metrics
     return True, metrics
+
+
+def _same_subtitle_image(reference: np.ndarray, current: np.ndarray) -> bool:
+    """比较裁剪后的局部笔画变化，不用全图均值（一个小数点就能改变含义）。"""
+    if reference.shape != current.shape:
+        return False
+    try:
+        import cv2  # RapidOCR 的依赖；缺少时只允许完全一致的像素复用
+    except ImportError:
+        return np.array_equal(reference, current)
+
+    peak = cv2.norm(reference, current, cv2.NORM_INF)
+    if peak <= 6:  # 轻微压缩噪声
+        return True
+    if peak >= 48:  # 任一通道出现明显局部变化，宁可多识别一次
+        return False
+    # 对两帧的有符号差取高频残差。缓慢的亮度漂移可忽略，细笔画的增减不能忽略。
+    delta = cv2.subtract(current, reference, dtype=cv2.CV_16S)
+    return cv2.norm(delta, cv2.blur(delta, (5, 5)), cv2.NORM_INF) <= 10
+
+
+class _FrameReuse:
+    """只保存最近一次实际识别的裁剪图，避免逐帧微小变化累积后仍命中。"""
+
+    def __init__(self) -> None:
+        self.image: np.ndarray | None = None
+        self.sample: FrameSample | None = None
+        self.stable = False
+
+    def lookup(self, timestamp: float, band: np.ndarray) -> FrameSample | None:
+        last = self.sample
+        if not self.stable or last is None or self.image is None:
+            return None
+        if timestamp - last.time >= RECHECK_SECONDS or not _same_subtitle_image(self.image, band):
+            return None
+        return FrameSample(timestamp, last.text, last.score)
+
+    def record(self, sample: FrameSample, band: np.ndarray, reliable: bool) -> None:
+        # 连续两次真实识别一致才稳定。空白也必须确认两次，低置信度则永不复用。
+        self.stable = reliable and self.sample is not None and sample.text == self.sample.text
+        self.sample = sample if reliable else None
+        self.image = band.copy() if self.stable else None
 
 
 def recognize_video(
@@ -298,6 +380,7 @@ def recognize_video(
     segment_callback: Callable[[TranscriptSegment], None] | None = None,
     region: dict[str, float] | None = None,
     use_cuda: bool = False,
+    deduplicate: bool = True,
 ) -> HardSubResult:
     """整段视频跑一遍硬字幕识别。取消/异常由调用方兜住。
 
@@ -318,26 +401,41 @@ def recognize_video(
             segment_callback(segment)
 
     merger = _SegmentMerger(interval, emit)
+    cache = _FrameReuse() if deduplicate and interval < RECHECK_SECONDS else None
+    reused_frames = 0
     for timestamp, frame in iter_sampled_frames(
         video_path, interval=interval, should_abort=should_abort
     ):
         sampled += 1
+        if cache and timestamp - last_time > interval * 1.5:
+            cache = _FrameReuse()  # 丢帧/时间戳跳变不能跨过去续写
         last_time = timestamp
         band = crop_frame_region(frame, region) if region else crop_subtitle_band(frame)
-        blocks = engine.recognize(band, min_score=MIN_SCORE, use_cuda=use_cuda)
-        texts = [block.text for block in blocks]
-        text = join_blocks(texts)
-        if text:
+        sample = cache.lookup(timestamp, band) if cache else None
+        reused = sample is not None
+        if sample is None:
+            blocks = engine.recognize(band, min_score=MIN_SCORE, use_cuda=use_cuda)
+            text = join_blocks([block.text for block in blocks])
+            score = sum(block.score for block in blocks) / len(blocks) if blocks else 0.0
+            sample = FrameSample(timestamp, text, score)
+            if cache:
+                cache.record(sample, band, all(block.score >= REUSE_MIN_SCORE for block in blocks))
+        else:
+            reused_frames += 1
+        if sample.text:
             text_frames += 1
-            merger.push(FrameSample(timestamp, text))
+        merger.push(sample, reused=reused)
         if progress is not None:
             progress(timestamp, 0.0)
     merger.close()
 
     duration = last_time + interval if sampled else 0.0
     accepted, metrics = evaluate(segments, duration, sampled, text_frames)
+    metrics.update(ocr_frames=sampled - reused_frames, reused_frames=reused_frames)
     reason = ""
-    if not accepted:
+    if metrics.get("static_text"):
+        reason = "长时间只识别到同一段固定文字，疑似水印或片名"
+    elif not accepted:
         reason = (
             f"硬字幕识别结果不足（{metrics['characters']} 字，"
             f"有文字的画面占 {metrics['text_coverage']:.0%}）"

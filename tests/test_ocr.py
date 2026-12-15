@@ -1,18 +1,22 @@
 """离线 OCR 引擎的设备选择与回退。
 
 真正的 CUDA 推理没法在 CI 上跑（要显卡 + CUDA 运行库），所以这里用假的
-onnxruntime / rapidocr 模块验证四件事：
+onnxruntime / rapidocr 模块验证设备选择和错误边界：
 1. provider 列表里没有 CUDA 时绝不误判为可用；
 2. 勾了 GPU 但 CUDA 会话建不起来时退回 CPU，而不是把任务判死；
 3. onnxruntime 静默回落 CPU 时，actual_device 如实回报 cpu；
-4. 同一设备只建一次会话。
+4. 同一设备只建一次会话，初始化失败也不会递归重试；
+5. CUDA 推理失败后原帧改用 CPU，CPU 异常与取消直接传给上层。
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import types
+from concurrent.futures import CancelledError
 
+import numpy as np
 import pytest
 
 from backend import ocr
@@ -63,9 +67,9 @@ def _fake_rapidocr_class(cuda_works: bool, created: list[bool] | None = None):
             if det_use_cuda and not cuda_works:
                 # 情况一：构造直接抛（缺 DLL 等）
                 raise RuntimeError("CUDA provider 初始化失败")
-            effective_cuda = bool(det_use_cuda) and cuda_works
-            self.text_rec = _SubModel(effective_cuda)
-            self.text_det = _SubModel(effective_cuda)
+            self.cuda = bool(det_use_cuda) and cuda_works
+            self.text_rec = _SubModel(self.cuda)
+            self.text_det = _SubModel(self.cuda)
 
         def __call__(self, image):
             return [], []
@@ -140,6 +144,103 @@ def test_engine_reuses_one_session_per_device(monkeypatch) -> None:
 
     assert created == [True, False]  # 每种设备各建一次
     assert engine.actual_device(True) == "cuda"
+
+
+@pytest.mark.parametrize("use_cuda", [False, True])
+def test_cpu_load_failure_is_cached_without_recursion(monkeypatch, use_cuda) -> None:
+    created = []
+
+    def broken_model(det_use_cuda=False, **kwargs):
+        created.append(det_use_cuda)
+        raise RuntimeError("CUDA 初始化失败" if det_use_cuda else "CPU 模型损坏")
+
+    _install_fake_rapidocr(monkeypatch, broken_model)
+    monkeypatch.setattr(ocr, "cuda_available", lambda: True)
+    engine = ocr.RapidOcrEngine()
+
+    for _ in range(2):
+        with pytest.raises(ocr.OcrUnavailable, match="CPU 模型损坏") as error:
+            engine.load(use_cuda=use_cuda)
+        assert isinstance(error.value.__cause__, RuntimeError)
+    assert created == ([True, False] if use_cuda else [False])
+    assert engine.actual_device(use_cuda) == "cpu"
+    if use_cuda:
+        assert str(engine.last_cuda_error()) == "CUDA 初始化失败"
+    else:
+        assert engine.last_cuda_error() is None
+
+
+def test_cuda_inference_retries_same_frame_then_stays_on_cpu(monkeypatch) -> None:
+    created = []
+    calls = []
+    failure = RuntimeError("CUDA 显存不足")
+
+    class FailingGpu(_fake_rapidocr_class(True, created)):
+        def __call__(self, image):
+            calls.append(image)
+            if self.cuda:
+                raise failure
+            box = [[0, 0], [4, 0], [4, 2], [0, 2]]
+            return [(box, " 字幕 ", 0.95), (box, "低分", 0.6)], []
+
+    _install_fake_rapidocr(monkeypatch, FailingGpu)
+    monkeypatch.setattr(ocr, "cuda_available", lambda: True)
+    engine = ocr.RapidOcrEngine()
+    engine.load(use_cuda=True)
+    assert engine.actual_device(True) == "cuda"
+    first = np.zeros((4, 4, 3), dtype=np.uint8)
+    second = first.copy()
+    for frame in (first, second):
+        assert engine.recognize(frame, min_score=0.8, use_cuda=True) == [
+            ocr.OcrBlock("字幕", 0.95, 0.0, 1.0)
+        ]
+        assert engine.actual_device(True) == "cpu"
+        assert engine.last_cuda_error() is failure
+    assert created == [True, False]
+    assert len(calls) == 3
+    assert calls[0] is calls[1] is first and calls[2] is second
+
+
+@pytest.mark.parametrize("use_cuda", [False, True])
+def test_cpu_inference_error_propagates_without_retry(monkeypatch, use_cuda) -> None:
+    calls = []
+
+    class BrokenInference(_fake_rapidocr_class(True)):
+        def __call__(self, image):
+            calls.append(self.cuda)
+            raise RuntimeError("CUDA 推理失败" if self.cuda else "CPU 推理失败")
+
+    _install_fake_rapidocr(monkeypatch, BrokenInference)
+    monkeypatch.setattr(ocr, "cuda_available", lambda: True)
+    engine = ocr.RapidOcrEngine()
+    image = np.zeros((4, 4, 3), dtype=np.uint8)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="CPU 推理失败"):
+            engine.recognize(image, use_cuda=use_cuda)
+    assert calls == ([True, False, False] if use_cuda else [False, False])
+    assert engine.actual_device(use_cuda) == "cpu"
+    if use_cuda:
+        assert str(engine.last_cuda_error()) == "CUDA 推理失败"
+    else:
+        assert engine.last_cuda_error() is None
+
+
+@pytest.mark.parametrize("cancelled", [asyncio.CancelledError, CancelledError])
+def test_cuda_inference_cancellation_does_not_disable_gpu(monkeypatch, cancelled) -> None:
+    created = []
+
+    class CancelledInference(_fake_rapidocr_class(True, created)):
+        def __call__(self, image):
+            raise cancelled
+
+    _install_fake_rapidocr(monkeypatch, CancelledInference)
+    monkeypatch.setattr(ocr, "cuda_available", lambda: True)
+    engine = ocr.RapidOcrEngine()
+    with pytest.raises(cancelled):
+        engine.recognize(np.zeros((4, 4, 3), dtype=np.uint8), use_cuda=True)
+    assert created == [True]
+    assert engine.actual_device(True) == "cuda"
+    assert engine.last_cuda_error() is None
 
 
 def test_cuda_probe_runs_once_per_process(monkeypatch) -> None:
