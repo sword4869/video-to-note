@@ -940,7 +940,9 @@ def source_url_from_task(task_dir: Path) -> str | None:
         try:
             for line in reversed(notes_path.read_text(encoding="utf-8").splitlines()):
                 if line.startswith("来源："):
-                    return line.removeprefix("来源：").strip()
+                    # 本地笔记的页脚是「本地文件（未提供视频链接）」，不是在线来源。
+                    source = line.removeprefix("来源：").strip()
+                    return source if source.startswith(("https://", "http://")) else None
         except OSError:
             pass
     return None
@@ -1164,6 +1166,20 @@ async def submit_video_task(
         resume_dir = task_directory(reused_task_id)
         if not resume_dir.is_dir():
             raise HTTPException(status_code=404, detail="要继续的任务目录不存在")
+        if request.retranscribe and request.ocr_hardsub:
+            # 框选针对的是具体画面。不能用忽略 ?p= 的链接匹配结果复用另一集。
+            old_url = source_url_from_task(resume_dir) or ""
+            old_pages = read_task_manifest(reused_task_id).get("bilibili_pages")
+            if request.resume_task_id and not request.upload_task_id:
+                request.video_url = request.video_url or old_url
+                if request.video_url == old_url and request.bilibili_pages is None:
+                    request.bilibili_pages = old_pages
+            if (
+                request.upload_task_id
+                or request.video_url != old_url
+                or (request.bilibili_pages or []) != (old_pages or [])
+            ):
+                reused_task_id = None
 
     task_id = request.upload_task_id or str(uuid.uuid4())
     if uploaded_task is not None:
@@ -2805,6 +2821,37 @@ async def run_queued_video_task(task_id: str, request: SummarizeRequest) -> None
         persist_task_runtime(task_id)
 
 
+def reuse_ocr_video(resume_dir: Path, task_dir: Path, *, local: bool) -> Path | None:
+    """为新任务保留独立的只读视频入口，删除旧任务后仍可播放和继续框选。"""
+    prefix = "input" if local else "preview"
+    # B 站直连的 m4s 虽不能直接交给浏览器播放，但可以用来抽帧。
+    suffixes = VIDEO_CONTAINER_SUFFIXES | {".m4s", ".m4v"}
+    for source in sorted(resume_dir.glob(f"{prefix}.*")):
+        if source.stem != prefix or source.suffix.lower() not in suffixes:
+            continue
+        try:
+            if source.is_symlink() or not source.is_file() or not source.stat().st_size:
+                continue
+            target = task_dir / source.name
+            try:
+                target.hardlink_to(source)
+            except FileExistsError:
+                continue
+            except OSError:
+                # exFAT 等不支持硬链接；复制完成再发布，防止播放器读到半个视频。
+                temporary = task_dir / ".ocr-video.tmp"
+                try:
+                    shutil.copyfile(source, temporary)
+                    temporary.replace(target)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            return target
+        except OSError:
+            # 旧任务刚被清理或本地复制失败：沿用原来的下载/上传文件路径。
+            continue
+    return None
+
+
 async def run_hardsub_ocr(
     task: dict[str, Any],
     task_id: str,
@@ -2818,6 +2865,7 @@ async def run_hardsub_ocr(
     note_fallback: Callable[[], None] | None = None,
     duration: float = 0.0,
     region: HardsubRegion | dict[str, Any] | None = None,
+    preview_path: Path | None = None,
 ) -> dict[str, Any] | None:
     """硬字幕直读：抽帧 → 裁字幕带 → OCR。读够了返回 transcript_result，否则 None。
 
@@ -2826,6 +2874,7 @@ async def run_hardsub_ocr(
     没有时长时会自己探一次容器。
 
     region：前端手动框选的字幕区域（整帧比例）；None 时走默认底部字幕带。
+    preview_path：重跑时已放入本任务目录的在线预览；缺失时按原流程下载。
 
     note_fallback 由 process_video_task 传入：预览视频走下放接口时会在 ``notes``
     里留下说明，主流程负责把它们写进任务日志（这个助手是模块级函数，看不见那里的
@@ -2837,6 +2886,8 @@ async def run_hardsub_ocr(
     set_progress(task, 3, "识别硬字幕", 22, "正在抽取画面并识别硬字幕")
     if is_local and uploaded_path:
         video_path = Path(uploaded_path)
+    elif preview_path is not None:
+        video_path = preview_path
     else:
         video_path = await video_processor.download_preview_video(
             source_url,
@@ -3079,6 +3130,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                 }
             title = info["title"]
 
+        reused_preview = None
         # 硬字幕直读排在平台字幕之后、语音转写之前：平台字幕最便宜，OCR 比 ASR
         # 更接近「画面里真正写着什么」，读不够时 run_hardsub_ocr 返回 None 继续往下走。
         if (
@@ -3086,6 +3138,17 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
             and request.ocr_hardsub
             and not bili_pages_to_transcribe
         ):
+            if request.retranscribe and resume_dir:
+                video = await asyncio.to_thread(
+                    reuse_ocr_video, resume_dir, task_directory(task_id), local=is_local
+                )
+                raise_if_cancel_requested(task)
+                if video is not None:
+                    if is_local:
+                        uploaded_path = task["uploaded_file_path"] = str(video)
+                    else:
+                        reused_preview = video
+                    task["logs"].append(f"复用已有视频：{video.name}，按本次区域重新识别硬字幕")
             # 复跑同一条任务时没显式带区域，就沿用上次落盘的那个框，别悄悄退回默认
             hardsub_region = request.hardsub_region
             if hardsub_region is None and resume_task_id and request.retranscribe:
@@ -3108,6 +3171,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
                 note_api_fallback,
                 duration=float(info.get("duration") or 0),
                 region=hardsub_region,
+                preview_path=reused_preview,
             )
 
         raise_if_cancel_requested(task)
@@ -3390,7 +3454,7 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
             video_path = (
                 Path(uploaded_path)
                 if is_local
-                else await video_processor.download_preview_video(
+                else reused_preview or await video_processor.download_preview_video(
                     source_url or "", task_id, cookie, should_abort=should_abort,
                     notes=fallback_notes,
                 )

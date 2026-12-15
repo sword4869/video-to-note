@@ -6,7 +6,9 @@ OCR 引擎本身用假实现替换：真实模型在 CI 上跑会引入 1–2 �
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -614,6 +616,136 @@ async def test_hardsub_online_preview_notes_reach_the_task_log(
     assert finished["status"] == "completed", finished.get("error")
     assert seen_notes, "应该走了在线预览下载分支"
     assert any("预览视频走了接口直连" in log for log in finished["logs"])
+
+
+@pytest.mark.parametrize("local", [False, True], ids=["online", "upload"])
+async def test_region_reruns_keep_video_but_recognize_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    """连续两次框选：不用旧字幕、不重新下载，删掉上一份媒体仍能回看。"""
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(main, "tasks", {})
+    monkeypatch.setattr(main, "running_jobs", {})
+    download = AsyncMock(side_effect=AssertionError("不应重新下载预览"))
+    monkeypatch.setattr(main.video_processor, "download_preview_video", download)
+    monkeypatch.setattr(main.video_processor, "get_video_info", AsyncMock(side_effect=AssertionError))
+    old_id = "before-region"
+    old = tmp_path / old_id
+    old.mkdir()
+    url = "" if local else "https://www.bilibili.com/video/BV1xx411c7mD?p=2"
+    manifest = {"source_url": url, "title": "测试视频", "duration": 10}
+    if local:
+        manifest["uploaded_filename"] = "测试视频.mp4"
+        (old / "notes.md").write_text("来源：本地文件（未提供视频链接）", encoding="utf-8")
+    else:
+        manifest["bilibili_pages"] = [2]
+    (old / "task.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (old / "transcript.json").write_text(
+        '{"segments":[{"start":0,"end":10,"text":"旧字幕"}]}', encoding="utf-8"
+    )
+    media = old / ("input.mp4" if local else "preview.mp4")
+    media.write_bytes(b"existing video")
+    seen = []
+
+    def recognize(path, *, region, **kwargs):
+        seen.append((path, region))
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 10, f"第 {len(seen)} 次框选的新字幕")], accepted=True
+        )
+
+    monkeypatch.setattr(hardsub, "recognize_video", recognize)
+    for n in (1, 2):
+        region = main.HardsubRegion(x=0.1, y=0.1 * n, w=0.8, h=0.3)
+        request = main.SummarizeRequest(
+            video_url=url, resume_task_id=old_id, retranscribe=True, prefer_subtitles=False,
+            output="transcript", ocr_hardsub=True, hardsub_region=region, llm_config={},
+        )
+        response = await main.submit_video_task(request, "web")
+        new_id = response["task_id"]
+        await main.running_jobs[new_id]
+        task = main.tasks[new_id]
+        assert task["status"] == "completed", task["error"]
+        download.assert_not_awaited()
+        assert any("复用已有视频" in entry for entry in task["logs"])
+        new_media = tmp_path / new_id / media.name
+        assert seen[-1] == (new_media, region.model_dump())
+        transcript = main.load_transcript_result(new_media.parent)
+        assert transcript["segments"][0].text == f"第 {n} 次框选的新字幕"
+        media.unlink()
+        assert main.resolve_task_media(new_id).read_bytes() == b"existing video"
+        media, old_id = new_media, new_id
+
+
+@pytest.mark.parametrize("case", ["missing", "partial", "empty", "url", "page", "selection", "restart"])
+async def test_region_rerun_downloads_when_preview_cannot_be_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(main, "tasks", {})
+    monkeypatch.setattr(main, "running_jobs", {})
+    old = tmp_path / "old"
+    old.mkdir()
+    url = "https://www.bilibili.com/video/BV1xx411c7mD?p=1"
+    (old / "task.json").write_text(
+        json.dumps({"source_url": url, "bilibili_pages": [1]}), encoding="utf-8"
+    )
+    if case == "partial":
+        (old / "preview.mp4.part").write_bytes(b"partial")
+        (old / "preview.temp.mp4").write_bytes(b"partial")
+        (old / "audio.mp4").write_bytes(b"audio")
+    elif case != "missing":
+        (old / "preview.mp4").write_bytes(b"" if case == "empty" else b"wrong")
+    if case == "page":
+        url = url.replace("?p=1", "?p=2")
+    elif case == "url":
+        url = url.replace("BV1xx", "BV2xx")
+    fresh = tmp_path / "fresh.mp4"
+    download = AsyncMock(return_value=fresh)
+    monkeypatch.setattr(main.video_processor, "download_preview_video", download)
+    monkeypatch.setattr(main.video_processor, "get_video_info", AsyncMock(return_value={
+        "title": "新视频", "source": "bilibili", "duration": 10,
+    }))
+
+    seen = []
+
+    def recognize(path, **kwargs):
+        seen.append(path)
+        return hardsub.HardSubResult(
+            segments=[TranscriptSegment(0, 10, "重新下载的画面")], accepted=True
+        )
+
+    monkeypatch.setattr(hardsub, "recognize_video", recognize)
+    request = main.SummarizeRequest(
+        video_url=url, resume_task_id="old", retranscribe=True, prefer_subtitles=False,
+        processing_mode="restart" if case == "restart" else "reuse",
+        bilibili_pages=[2] if case == "selection" else [1],
+        output="transcript", ocr_hardsub=True, llm_config={},
+        hardsub_region=main.HardsubRegion(x=0, y=0.6, w=1, h=0.3),
+    )
+    response = await main.submit_video_task(request, "web")
+    task_id = response["task_id"]
+    await main.running_jobs[task_id]
+    download.assert_awaited_once()
+    assert seen == [fresh]
+    assert main.tasks[task_id]["status"] == "completed", main.tasks[task_id]["error"]
+
+
+def test_reuse_ocr_video_copies_m4s_without_hardlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (old / "preview.m4s").write_bytes(b"dash video")
+
+    def unsupported(*args):
+        raise OSError("no hard links")
+
+    monkeypatch.setattr(Path, "hardlink_to", unsupported)
+    result = main.reuse_ocr_video(old, new, local=False)
+    assert result == new / "preview.m4s"
+    assert result.read_bytes() == b"dash video"
+    assert list(new.iterdir()) == [result]
 
 
 @pytest.mark.asyncio
