@@ -21,6 +21,7 @@ import zipfile
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -1264,7 +1265,7 @@ _WEBM_AUDIO_MARKERS = (b"A_OPUS", b"A_VORBIS", b"A_AAC", b"A_MP3", b"A_FLAC", b"
 _WEBM_VIDEO_MARKERS = (b"V_VP", b"V_MPEG", b"V_AV1")
 
 
-def media_has_audio(path: Path) -> bool:
+def media_has_audio(path: Path, stat: os.stat_result | None = None) -> bool:
     """这份文件里有没有音轨。
 
     结果区播放器优先播本地文件（离线、免登录），但「平台预览视频」是按
@@ -1279,31 +1280,37 @@ def media_has_audio(path: Path) -> bool:
     if suffix not in _MP4_SUFFIXES and suffix not in _WEBM_SUFFIXES:
         return True
     try:
-        with path.open("rb") as handle:
-            if path.stat().st_size <= 0:
-                return True
-            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
-                if suffix in _MP4_SUFFIXES:
-                    saw_track = False
-                    cursor = 0
-                    while True:
-                        index = view.find(b"hdlr", cursor)
-                        if index < 0:
-                            break
-                        saw_track = True
-                        # hdlr 载荷：version/flags(4) + pre_defined(4) + handler_type(4)
-                        if view[index + 12:index + 16] == b"soun":
-                            return True
-                        cursor = index + 4
-                    # 有轨道但都不是音频轨，才算「纯画面」；一个 hdlr 都没扫到就不知道
-                    return not saw_track
-                found_audio = any(view.find(marker) >= 0 for marker in _WEBM_AUDIO_MARKERS)
-                if found_audio:
-                    return True
-                found_video = any(view.find(marker) >= 0 for marker in _WEBM_VIDEO_MARKERS)
-                return not found_video
+        stat = stat or path.stat()
+        if not stat.st_size:
+            return True
+        # 按文件版本而非任务 ID 缓存：追加、改写和同名替换都要重新检测。
+        return _cached_media_has_audio(path, stat.st_size, stat.st_mtime_ns, stat.st_ino)
     except (OSError, ValueError):
+        # 临时打不开时的保守判断不写入缓存，下一次轮询仍能重试。
         return True
+
+
+@lru_cache(maxsize=256)
+def _cached_media_has_audio(path: Path, size: int, mtime_ns: int, inode: int) -> bool:
+    """仅保留判定结果，不持有文件句柄或映射。"""
+    with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
+        if path.suffix.lower() in _MP4_SUFFIXES:
+            saw_track = False
+            cursor = 0
+            while True:
+                index = view.find(b"hdlr", cursor)
+                if index < 0:
+                    break
+                saw_track = True
+                # hdlr 载荷：version/flags(4) + pre_defined(4) + handler_type(4)
+                if view[index + 12:index + 16] == b"soun":
+                    return True
+                cursor = index + 4
+            # 有轨道但都不是音频轨，才算「纯画面」；一个 hdlr 都没扫到就不知道
+            return not saw_track
+        if any(view.find(marker) >= 0 for marker in _WEBM_AUDIO_MARKERS):
+            return True
+        return not any(view.find(marker) >= 0 for marker in _WEBM_VIDEO_MARKERS)
 
 
 def describe_task_media(task_id: str, *, multi_page: bool = False) -> dict[str, Any]:
@@ -1315,7 +1322,11 @@ def describe_task_media(task_id: str, *, multi_page: bool = False) -> dict[str, 
     （平台预览视频就没有音轨），从而改走带声音的 B 站流。
     """
     path = resolve_task_media(task_id)
-    if path is None:
+    try:
+        stat = path.stat() if path is not None else None
+    except OSError:
+        stat = None  # 轮询期间文件可能刚被清理
+    if path is None or stat is None:
         return {
             "available": False,
             "kind": None,
@@ -1328,19 +1339,27 @@ def describe_task_media(task_id: str, *, multi_page: bool = False) -> dict[str, 
         "available": True,
         "kind": "audio" if path.suffix.lower() in AUDIO_MEDIA_SUFFIXES else "video",
         "name": path.name,
-        "bytes": path.stat().st_size,
-        "has_audio": media_has_audio(path),
+        "bytes": stat.st_size,
+        "has_audio": media_has_audio(path, stat),
         "bili_multi_page": multi_page,
     }
 
 
-def task_status_payload(task_id: str, task: dict[str, Any]) -> dict[str, Any]:
+def _task_status_files(task_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    manifest = read_task_manifest(task_id)
+    media = describe_task_media(task_id, multi_page=bool(manifest.get("bili_pages")))
+    return manifest, media
+
+
+def task_status_payload(
+    task_id: str,
+    task: dict[str, Any],
+    *,
+    files: tuple[dict[str, Any], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     payload = {key: value for key, value in task.items() if not key.startswith("_")}
     payload["elapsed_seconds"] = task_elapsed_seconds(task)
-    manifest = read_task_manifest(task_id)
-    payload["media"] = describe_task_media(
-        task_id, multi_page=bool(manifest.get("bili_pages"))
-    )
+    manifest, payload["media"] = files or _task_status_files(task_id)
     source_url = str(manifest.get("source_url") or "")
     payload["source_url"] = source_url if source_url.startswith(("http://", "https://")) else None
     payload["uploaded_filename"] = payload.get("uploaded_filename") or manifest.get(
@@ -1417,7 +1436,9 @@ async def get_task_status(task_id: str) -> dict[str, Any]:
     task = tasks.get(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在或已被清理")
-    return task_status_payload(task_id, task)
+    # 只把文件操作交给工作线程，实时字幕列表和对应的段数仍在事件循环中一起读取。
+    files = await asyncio.to_thread(_task_status_files, task_id)
+    return task_status_payload(task_id, task, files=files)
 
 
 @app.get("/api/task/{task_id}/transcript")

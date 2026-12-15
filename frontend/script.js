@@ -3382,6 +3382,7 @@ async function pollTask(taskId) {
             POLL_TIMEOUT_MS
         );
         const task = await readResponse(response, '读取任务状态失败');
+        if (taskId !== currentTaskId) return; // 切换任务后，丢弃旧轮询的迟到响应
         pollErrorCount = 0;
         syncTaskContext(task);
         syncElapsedTimer(task.elapsed_seconds);
@@ -3393,7 +3394,7 @@ async function pollTask(taskId) {
         updateProgress(task.progress);
         updateStep(task.step, task.step_name);
         renderTaskAdvisory(task.advisory);
-        if (Array.isArray(task.logs) && task.logs.length) updateLogs(task.logs);
+        if (Array.isArray(task.logs)) updateLogs(task.logs);
         maybeShowAsrModelAdvice(task);
         updateLiveTranscript(task);
 
@@ -3414,6 +3415,7 @@ async function pollTask(taskId) {
         }
         schedulePoll(taskId);
     } catch (error) {
+        if (taskId !== currentTaskId) return;
         pollErrorCount += 1;
         byId('networkState').textContent = `连接异常，重试 ${pollErrorCount}/${MAX_POLL_ERRORS}`;
         byId('networkState').classList.add('network-warning');
@@ -3687,6 +3689,8 @@ let taskIslandExpanded = false;
 let taskIslandHideTimer = null;
 
 function setTaskIslandExpanded(expanded) {
+    const logArea = byId('logArea');
+    if (taskIslandExpanded && !expanded) rememberLogPosition(logArea);
     taskIslandExpanded = Boolean(expanded);
     const body = byId('taskIslandBody');
     const toggle = byId('taskIslandToggle');
@@ -3694,6 +3698,8 @@ function setTaskIslandExpanded(expanded) {
     if (body) body.hidden = !taskIslandExpanded;
     if (toggle) toggle.setAttribute('aria-expanded', String(taskIslandExpanded));
     if (island) island.classList.toggle('is-expanded', taskIslandExpanded);
+    // 折叠时 scrollHeight 为 0，展开后再跟到最新一行。
+    if (taskIslandExpanded && followLogTail && logArea) logArea.scrollTop = logArea.scrollHeight;
 }
 
 // expand：一出现就摊开（失败/停止这类需要用户动手的情况）；autoHide：毫秒后自动收起。
@@ -3905,24 +3911,45 @@ async function chooseAsrAdviceModel(modelId) {
     await startSummary({ resumeCurrent: true, retranscribe: true });
 }
 
+// 只记录已展示的服务端快照。本地上传、重连等提示不占用服务端日志序号。
+let renderedServerLogs = [];
+let followLogTail = true;
+
 function clearLogs() {
-    byId('logArea').replaceChildren(createLogEntry('等待任务开始'));
+    renderedServerLogs = [];
+    followLogTail = true;
+    byId('logArea').replaceChildren(createLogEntry('等待任务开始', 'log-placeholder'));
+}
+
+function rememberLogPosition(area) {
+    if (area?.clientHeight) {
+        followLogTail = area.scrollHeight - area.scrollTop - area.clientHeight <= 8;
+    }
+}
+
+function appendLogEntries(entries) {
+    const area = byId('logArea');
+    rememberLogPosition(area);
+    if (area.firstElementChild?.classList.contains('log-placeholder')) area.firstElementChild.remove();
+    area.append(...entries);
+    if (followLogTail && taskIslandExpanded) area.scrollTop = area.scrollHeight;
 }
 
 function addLog(message, type = 'info') {
-    const logArea = byId('logArea');
-    logArea.appendChild(createLogEntry(message, type, true));
-    logArea.scrollTop = logArea.scrollHeight;
+    appendLogEntries([createLogEntry(message, type, true)]);
 }
 
 function updateLogs(logs) {
-    const logArea = byId('logArea');
-    logArea.replaceChildren(...logs.map((log) => createLogEntry(String(log))));
-    logArea.scrollTop = logArea.scrollHeight;
-    if (
-        !whisperFallbackNotified
-        && logs.some((log) => String(log).includes('已自动降级'))
-    ) {
+    // 服务重启可能只恢复末尾 200 条；快照缩短或被改写时才重建。
+    if (logs.length < renderedServerLogs.length
+        || renderedServerLogs.some((line, i) => line !== String(logs[i]))) {
+        clearLogs();
+    }
+    if (logs.length === renderedServerLogs.length) return;
+    const added = logs.slice(renderedServerLogs.length).map(String);
+    appendLogEntries(added.map(line => createLogEntry(line)));
+    renderedServerLogs.push(...added);
+    if (!whisperFallbackNotified && added.some(line => line.includes('已自动降级'))) {
         whisperFallbackNotified = true;
         showToast('注意：所选 Whisper 模型未缓存或无法加载，已自动降级为已缓存的模型', 'info');
         // 降级说明本次实际使用了 base，顺手刷新下拉框状态

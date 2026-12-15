@@ -8,7 +8,9 @@
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -146,3 +148,49 @@ def test_media_descriptor_flags_silent_preview_videos(tmp_path: Path) -> None:
     unknown = tmp_path / "odd.mp4"
     unknown.write_bytes(b"not-a-real-mp4")
     assert main.media_has_audio(unknown) is True
+
+
+async def test_polling_probes_audio_once_per_file_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = make_task_dir(tmp_path, monkeypatch)
+    monkeypatch.setattr(main, "tasks", {TASK_ID: main.new_task()})
+    video = directory / "preview.mp4"
+    video.write_bytes(_track(b"vide"))
+    first = video.stat()
+    probe = Mock(wraps=main.mmap.mmap)
+    monkeypatch.setattr(main.mmap, "mmap", probe)
+
+    async def check(expected: bool, scans: int) -> None:
+        for _ in range(2):
+            media = (await main.get_task_status(TASK_ID))["media"]
+            assert media["has_audio"] is expected
+            assert media["bytes"] == video.stat().st_size
+        assert probe.call_count == scans
+
+    await check(False, 1)
+    # 同大小覆写，只改时间；再保持时间不变，只改大小。
+    video.write_bytes(_track(b"soun"))
+    changed = first.st_mtime_ns + 2_000_000_000
+    os.utime(video, ns=(changed, changed))
+    await check(True, 2)
+    video.write_bytes(_track(b"vide") + b"more")
+    os.utime(video, ns=(changed, changed))
+    await check(False, 3)
+    # 原子替换时，新文件即便沿用相同的时间和大小也不能命中旧缓存。
+    replacement = directory / "replacement.mp4"
+    replacement.write_bytes(_track(b"soun") + b"more")
+    os.utime(replacement, ns=(changed, changed))
+    replacement.replace(video)
+    await check(True, 4)
+    video.unlink()
+    assert not (await main.get_task_status(TASK_ID))["media"]["available"]
+
+
+def test_audio_probe_retries_transient_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    video = tmp_path / "preview.webm"
+    video.write_bytes(b"V_VP9")
+    with monkeypatch.context() as patch:
+        patch.setattr(main.mmap, "mmap", Mock(side_effect=OSError("busy")))
+        assert main.media_has_audio(video) is True
+    assert main.media_has_audio(video) is False

@@ -61,3 +61,6 @@ jobs:
         run: |
           node --check frontend/script.js
           node --check frontend/theme-bootstrap.js
+
+      - name: Test task log updates
+        run: node --test tests/task_logs.test.js
