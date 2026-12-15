@@ -106,6 +106,7 @@ from .video_processor import (
     FRAMES_DIR_NAME,
     VideoProcessor,
     VideoSource,
+    _page_requested,
     bilibili_page_url,
     merge_bilibili_pages,
     normalize_video_input,
@@ -926,15 +927,11 @@ def normalize_source_url(value: str) -> str:
     return urlunsplit((parsed.scheme.lower(), netloc, path, query, ""))
 
 
-def source_url_from_task(task_dir: Path) -> str | None:
-    manifest_path = task_dir / "task.json"
-    if manifest_path.is_file():
-        try:
-            value = json.loads(manifest_path.read_text(encoding="utf-8")).get("source_url")
-            if value:
-                return str(value)
-        except (OSError, ValueError, TypeError):
-            pass
+def source_url_from_task(task_dir: Path, manifest: dict[str, Any] | None = None) -> str | None:
+    if manifest is None:
+        manifest = read_task_manifest(task_dir.name)
+    if manifest.get("source_url"):
+        return str(manifest["source_url"])
 
     notes_path = task_dir / "notes.md"
     if notes_path.is_file():
@@ -949,8 +946,50 @@ def source_url_from_task(task_dir: Path) -> str | None:
     return None
 
 
-def find_reusable_task(source_url: str) -> str | None:
+def _bili_scope(url: str, pages: list[int] | None) -> set[int]:
+    """与字幕抓取一致：显式勾选优先于链接页码，空集合表示请求全部。"""
+    if pages:
+        return set(pages)
+    page = _page_requested(url)
+    return {page} if page > 0 else set()
+
+
+def _recorded_bili_scope(url: str, manifest: dict[str, Any]) -> set[int] | None:
+    # 旧版可能把 P1 的转录复用到了勾选 P2 的任务，优先信任随转录继承的实际页码。
+    actual = manifest.get("bili_pages")
+    if actual is not None:
+        if not isinstance(actual, list) or not actual or not all(isinstance(p, dict) for p in actual):
+            return None
+        pages = [p.get("page") for p in actual]
+    else:
+        pages = manifest.get("bilibili_pages")
+    if pages is not None and (
+        not isinstance(pages, list) or any(type(p) is not int or p < 1 for p in pages)
+    ):
+        return None
+    return _bili_scope(url, pages)
+
+
+def _bili_scope_matches(
+    url: str, pages: list[int] | None, old_url: str, manifest: dict[str, Any]
+) -> bool:
+    wanted = _bili_scope(url, pages)
+    recorded = _recorded_bili_scope(old_url, manifest)
+    if recorded is None:
+        return False
+    if wanted == recorded:
+        return True
+    # 只有已知总数且恰好覆盖 1..N 时，显式全选才等价于未指定范围。
+    total = manifest.get("bili_total_pages")
+    if wanted and recorded:
+        return False
+    selected = wanted or recorded
+    return type(total) is int and total == len(selected) and selected == set(range(1, total + 1))
+
+
+def find_reusable_task(source_url: str, bilibili_pages: list[int] | None = None) -> str | None:
     normalized_source = normalize_source_url(source_url)
+    is_bili = VideoProcessor.detect_source(source_url) == VideoSource.BILIBILI
     candidates = sorted(
         (path for path in WORKSPACE_DIR.iterdir() if path.is_dir()),
         key=lambda path: path.stat().st_mtime,
@@ -959,9 +998,13 @@ def find_reusable_task(source_url: str) -> str | None:
     for candidate in candidates:
         if not (candidate / "transcript.json").is_file():
             continue
-        existing_source = source_url_from_task(candidate)
-        if existing_source and normalize_source_url(existing_source) == normalized_source:
-            return candidate.name
+        manifest = read_task_manifest(candidate.name)
+        existing_source = source_url_from_task(candidate, manifest)
+        if not existing_source or normalize_source_url(existing_source) != normalized_source:
+            continue
+        if is_bili and not _bili_scope_matches(source_url, bilibili_pages, existing_source, manifest):
+            continue  # 最近一次可能是另一集，继续寻找更早的同范围转录。
+        return candidate.name
     return None
 
 
@@ -1136,6 +1179,41 @@ async def start_transcribe(request: TranscribeRequest) -> dict[str, str | None]:
     )
 
 
+def _select_reusable_task(request: SummarizeRequest) -> str | None:
+    if request.processing_mode == "restart" or request.upload_task_id:
+        return None
+    rerun_ocr = request.retranscribe and request.ocr_hardsub
+    task_id = request.resume_task_id
+    if not task_id:
+        if not request.video_url:
+            return None
+        task_id = find_reusable_task(request.video_url, request.bilibili_pages)
+        if not task_id or not rerun_ocr:
+            return task_id
+
+    resume_dir = task_directory(task_id)
+    if not resume_dir.is_dir():
+        raise HTTPException(status_code=404, detail="要继续的任务目录不存在")
+    old_manifest = read_task_manifest(task_id)
+    old_url = source_url_from_task(resume_dir, old_manifest) or ""
+    # 只给任务 ID 表示继续原任务；提供新链接或勾选时则必须校验，不能强行套用旧稿。
+    resume_by_id = not request.video_url
+    if resume_by_id:
+        request.video_url = old_url
+    if normalize_source_url(request.video_url) != normalize_source_url(old_url):
+        return None
+    if rerun_ocr and request.video_url != old_url:
+        return None  # 框选针对具体画面，预览视频仍要求原链接一致。
+    if old_url and VideoProcessor.detect_source(old_url) == VideoSource.BILIBILI:
+        inherit_scope = resume_by_id or (rerun_ocr and request.resume_task_id is not None)
+        if request.bilibili_pages is None and inherit_scope:
+            recorded = _recorded_bili_scope(old_url, old_manifest)
+            request.bilibili_pages = sorted(recorded) if recorded else None
+        if not _bili_scope_matches(request.video_url, request.bilibili_pages, old_url, old_manifest):
+            return None
+    return task_id
+
+
 async def submit_video_task(
     request: SummarizeRequest, origin: str
 ) -> dict[str, str | None]:
@@ -1157,30 +1235,7 @@ async def submit_video_task(
                 detail="无法识别视频链接：支持 http(s) 链接，或包含 B 站/抖音链接的分享文本",
             )
         request.video_url = normalized
-    reused_task_id = request.resume_task_id
-    if request.processing_mode == "restart":
-        reused_task_id = None
-    elif not reused_task_id and request.video_url:
-        reused_task_id = find_reusable_task(request.video_url)
-
-    if reused_task_id:
-        resume_dir = task_directory(reused_task_id)
-        if not resume_dir.is_dir():
-            raise HTTPException(status_code=404, detail="要继续的任务目录不存在")
-        if request.retranscribe and request.ocr_hardsub:
-            # 框选针对的是具体画面。不能用忽略 ?p= 的链接匹配结果复用另一集。
-            old_url = source_url_from_task(resume_dir) or ""
-            old_pages = read_task_manifest(reused_task_id).get("bilibili_pages")
-            if request.resume_task_id and not request.upload_task_id:
-                request.video_url = request.video_url or old_url
-                if request.video_url == old_url and request.bilibili_pages is None:
-                    request.bilibili_pages = old_pages
-            if (
-                request.upload_task_id
-                or request.video_url != old_url
-                or (request.bilibili_pages or []) != (old_pages or [])
-            ):
-                reused_task_id = None
+    reused_task_id = _select_reusable_task(request)
 
     task_id = request.upload_task_id or str(uuid.uuid4())
     if uploaded_task is not None:
@@ -1362,6 +1417,8 @@ def task_status_payload(
     manifest, payload["media"] = files or _task_status_files(task_id)
     source_url = str(manifest.get("source_url") or "")
     payload["source_url"] = source_url if source_url.startswith(("http://", "https://")) else None
+    if manifest.get("bili_pages") or manifest.get("bilibili_pages"):
+        payload["bilibili_pages"] = sorted(_recorded_bili_scope(source_url, manifest) or [])
     payload["uploaded_filename"] = payload.get("uploaded_filename") or manifest.get(
         "uploaded_filename"
     )
@@ -2148,7 +2205,7 @@ async def preview_bilibili_pages(request: BiliPagesRequest) -> dict[str, Any]:
             {"page": page.page, "part": page.part, "duration": page.duration}
             for page in video.pages
         ],
-        # 该视频上次任务显式勾选的分 P；前端拿它做默认勾选（优先于 ?p=N）
+        # 链接未指定 ?p=N 时，前端可沿用该视频上次显式勾选的分 P。
         "previous_pages": previous_bili_pages(normalize_source_url(url)),
     }
 
@@ -3071,6 +3128,12 @@ async def process_video_task(task_id: str, request: SummarizeRequest) -> None:
         source_kind = (
             video_processor.detect_source(source_url) if source_url else VideoSource.LOCAL
         )
+        # 单选与链接不同的分 P 时，没命中复用后的下载也必须取勾选的那一集。
+        # 否则关闭平台字幕后，OCR / 语音转写会把原链接的内容存到新选集名下。
+        if source_url and source_kind == VideoSource.BILIBILI and request.bilibili_pages:
+            selected = set(request.bilibili_pages)
+            if len(selected) == 1 and min(selected) > 0 and _page_requested(source_url) not in selected:
+                source_url = bilibili_page_url(source_url, min(selected))
         cookie = douyin_cookie if source_kind == VideoSource.DOUYIN else bili_cookie
         reused_transcript = load_transcript_result(transcript_dir) if transcript_dir else None
         transcript_result = None if request.retranscribe else reused_transcript

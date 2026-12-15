@@ -724,6 +724,7 @@ function formatElapsedCompact(value) {
 function syncTaskContext(task) {
     if (!task || typeof task !== 'object') return;
     currentTaskSourceUrl = typeof task.source_url === 'string' ? task.source_url : '';
+    currentTaskBiliPages = task.bilibili_pages?.length ? task.bilibili_pages : null;
     const filename = typeof task.uploaded_filename === 'string' ? task.uploaded_filename : '';
     currentTaskSourceType = filename ? 'local' : (currentTaskSourceUrl ? 'url' : 'local');
     currentHardsubRegion = normalizeHardsubRegion(task.hardsub_region);
@@ -760,7 +761,7 @@ async function openRecentTask(taskId) {
         } else if (task.uploaded_filename) {
             byId('sourceType').value = 'local';
         }
-        toggleSourceType();
+        toggleSourceType(currentTaskBiliPages);
         updateVideoPlayButton();
         updateProgress(task.progress || 0);
         updateStep(task.step || 0, task.step_name);
@@ -1737,7 +1738,7 @@ function subtitleSourceSelected() {
     return byId('sourceType').value === 'subtitle';
 }
 
-function toggleSourceType() {
+function toggleSourceType(historyPages = null) {
     const isSubtitle = subtitleSourceSelected();
     const hasFile = fileSourceSelected();
     byId('urlField').hidden = hasFile;
@@ -1753,7 +1754,7 @@ function toggleSourceType() {
     if (hasFile) {
         hideBiliPagesPanel();
     } else {
-        scheduleBiliPagesPreview();
+        scheduleBiliPagesPreview(historyPages);
     }
 }
 
@@ -1889,12 +1890,17 @@ let biliPagesToken = 0;
 let biliPagesCurrent = null; // { url, payload }
 const biliPagesCache = new Map();
 
-function scheduleBiliPagesPreview() {
+function scheduleBiliPagesPreview(historyPages = null) {
     window.clearTimeout(biliPagesDebounce);
-    biliPagesDebounce = window.setTimeout(loadBiliPagesPanel, 500);
+    ++biliPagesToken; // 换链接时立即使旧请求失效，不等防抖结束。
+    // 打开历史时即便链接相同，也要换回这份转录的实际选集。
+    if (historyPages || (biliPagesCurrent && biliPagesCurrent.url !== normalizeVideoInput(byId('videoUrl').value))) {
+        hideBiliPagesPanel();
+    }
+    biliPagesDebounce = window.setTimeout(() => loadBiliPagesPanel(historyPages), 500);
 }
 
-async function loadBiliPagesPanel() {
+async function loadBiliPagesPanel(historyPages = null) {
     const normalized = fileSourceSelected()
         ? null
         : normalizeVideoInput(byId('videoUrl').value);
@@ -1913,7 +1919,7 @@ async function loadBiliPagesPanel() {
         }
         biliPagesCache.set(normalized, payload);
     }
-    renderBiliPagesPanel(normalized, biliPagesCache.get(normalized));
+    renderBiliPagesPanel(normalized, biliPagesCache.get(normalized), historyPages);
 }
 
 async function fetchBiliPages(url) {
@@ -1939,7 +1945,7 @@ async function fetchBiliPages(url) {
     }
 }
 
-function renderBiliPagesPanel(url, payload) {
+function renderBiliPagesPanel(url, payload, historyPages = null) {
     const panel = byId('biliPagesPanel');
     const list = byId('biliPagesList');
     if (!panel || !list) return;
@@ -1947,13 +1953,10 @@ function renderBiliPagesPanel(url, payload) {
         hideBiliPagesPanel();
         return;
     }
-    // 默认勾选优先级：上次任务显式勾选的分 P > 链接 ?p=N > 不勾。
-    // 重新处理同一视频时沿用上次范围，不用重新勾一遍（后端按链接匹配返回）。
-    const previousPages = Array.isArray(payload.previous_pages)
-        ? payload.previous_pages.map(Number).filter(Number.isInteger)
-        : [];
-    const previousSet = new Set(previousPages);
+    // 新链接的 ?p=N 优先于上次勾选；打开历史则恢复那条任务自己的选集。
     const pinned = urlPageParam(url);
+    const defaults = historyPages || (pinned ? [pinned] : payload.previous_pages);
+    const selected = new Set(Array.isArray(defaults) ? defaults.map(Number) : []);
     list.innerHTML = '';
     payload.pages.forEach((page) => {
         const item = document.createElement('label');
@@ -1961,9 +1964,7 @@ function renderBiliPagesPanel(url, payload) {
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
         checkbox.value = String(page.page);
-        checkbox.checked = previousSet.size
-            ? previousSet.has(page.page)
-            : page.page === pinned;
+        checkbox.checked = selected.has(page.page);
         checkbox.addEventListener('change', updateBiliPagesSummary);
         const index = document.createElement('span');
         index.className = 'bili-page-index';
@@ -1988,6 +1989,7 @@ function renderBiliPagesPanel(url, payload) {
 }
 
 function hideBiliPagesPanel() {
+    ++biliPagesToken;
     const panel = byId('biliPagesPanel');
     if (panel) panel.hidden = true;
     biliPagesCurrent = null;
@@ -2400,9 +2402,9 @@ function updateBiliPagesSummary() {
     byId('biliPagesSummary').textContent = `共 ${rows.length} 个分 P · ${scope}`;
 }
 
-function biliPagesPanelVisible() {
+function biliPagesPanelVisible(url) {
     const panel = byId('biliPagesPanel');
-    return Boolean(panel && !panel.hidden);
+    return Boolean(panel && !panel.hidden && biliPagesCurrent?.url === url);
 }
 
 function checkedBiliPages() {
@@ -2413,8 +2415,9 @@ function checkedBiliPages() {
 
 function urlPageParam(url) {
     try {
-        const value = parseInt(new URL(url).searchParams.get('p'), 10);
-        return Number.isFinite(value) && value > 0 ? value : 0;
+        const params = new URL(url).searchParams.getAll('p').filter(Boolean);
+        const value = Number(params.at(-1));
+        return Number.isSafeInteger(value) && value > 0 ? value : 0;
     } catch {
         return 0;
     }
@@ -3160,6 +3163,7 @@ async function startSummary(options = {}) {
         const config = buildSummarizeConfig(
             videoUrl, uploadTaskId, resumeTaskId, forceRestart, transcriptOnly,
             retranscribe, {
+                biliPages: request.biliPages,
                 ocrHardsub: options.ocrHardsub,
                 preferSubtitles: options.preferSubtitles,
                 hardsubRegion: options.hardsubRegion,
@@ -3227,10 +3231,13 @@ function validateAndBuildRequestBase(resumeTaskId = null, transcriptOnlyOverride
     const videoUrl = normalizeVideoInput(byId('videoUrl').value);
     if (!videoUrl) return validationError('请输入有效链接，或包含 B 站链接 / BV 号的分享文本');
     byId('videoUrl').value = videoUrl;
-    if (biliPagesPanelVisible() && !checkedBiliPages().length) {
-        return validationError('请至少勾选一个分 P');
+    // 链接和选集一起取快照，不能等模型确认弹窗关闭后再读取另一个面板。
+    let biliPages = resumeTaskId && videoUrl === currentTaskSourceUrl ? currentTaskBiliPages : null;
+    if (biliPagesPanelVisible(videoUrl)) {
+        biliPages = checkedBiliPages();
+        if (!biliPages.length) return validationError('请至少勾选一个分 P');
     }
-    return { sourceType, file: null, videoUrl, modelConfig, transcriptOnly };
+    return { sourceType, file: null, videoUrl, modelConfig, transcriptOnly, biliPages };
 }
 
 // 宽松识别：完整 http(s) 链接原样返回；否则从分享文本提取 B 站/抖音链接（可缺省 scheme），
@@ -3310,10 +3317,7 @@ function buildSummarizeConfig(
         processing_mode: forceRestart ? 'restart' : 'reuse'
     };
     // 分 P 面板可见时显式下发勾选页码（全选也下发：显式指定优先于 URL ?p=N 规则）
-    if (videoUrl && biliPagesPanelVisible()) {
-        const pages = checkedBiliPages();
-        if (pages.length) config.bilibili_pages = pages;
-    }
+    if (videoUrl && overrides.biliPages?.length) config.bilibili_pages = overrides.biliPages;
 
     if (transcriptOnly) {
         // 这条路上根本没有大模型调用：llm_config 是后端模型的必填字段，给空对象即可，
@@ -3489,6 +3493,7 @@ function resetTaskView() {
     currentMedia = null;
     currentSourceUrl = '';
     currentTaskSourceUrl = '';
+    currentTaskBiliPages = null;
     currentTaskSourceType = 'url';
     currentHardsubRegion = null;
     closeHardsubRegionEditor();
@@ -4099,6 +4104,7 @@ let currentSourceUrl = '';
 // 任务进行中 result 还没落地，currentSourceUrl 仍是空的；这里先记下任务自身的来源，
 // 让预览播放器在转写过程中也能判断「这是不是同一条视频」，从而跟着字幕走。
 let currentTaskSourceUrl = '';
+let currentTaskBiliPages = null;
 let currentTaskSourceType = 'url';
 // 当前任务落盘的手动字幕区域（整帧比例）；「调整字幕区域」打开时用它回填。
 let currentHardsubRegion = null;
