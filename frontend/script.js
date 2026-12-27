@@ -278,6 +278,7 @@ function bindEvents() {
     bindListener('downloadMdBtn', 'click', downloadSummary);
     bindListener('copyNoteBtn', 'click', copyFullNote);
     bindListener('adjustHardsubBtn', 'click', openHardsubRegionEditor);
+    bindListener('previewHardsubBtn', 'click', openHardsubRegionEditor);
     bindListener('hardsubRegionCancelBtn', 'click', closeHardsubRegionEditor);
     bindListener('hardsubRegionApplyBtn', 'click', applyHardsubRegion);
     bindListener('hardsubRegionPlayBtn', 'click', () => {
@@ -3091,7 +3092,11 @@ async function startSummary(options = {}) {
     const retranscribe = Boolean(options.retranscribe);
     const selectedMode = document.querySelector('input[name="processingMode"]:checked')?.value || 'restart';
     const forceRestart = Boolean(options.forceRestart || (!resumeTaskId && selectedMode === 'restart'));
-    const request = validateAndBuildRequestBase(resumeTaskId, transcriptOnly);
+    const request = validateAndBuildRequestBase(
+        resumeTaskId,
+        transcriptOnly,
+        options.biliPages || null
+    );
     if (!request) return;
     // 所选 Whisper 模型未完整缓存时，先弹窗决定手动导入还是自动下载。
     // 以下情况跳过：有可复用的转录且这次不从头跑（不用 Whisper）、明显走平台字幕的提交
@@ -3199,7 +3204,11 @@ async function startSummary(options = {}) {
     }
 }
 
-function validateAndBuildRequestBase(resumeTaskId = null, transcriptOnlyOverride = null) {
+function validateAndBuildRequestBase(
+    resumeTaskId = null,
+    transcriptOnlyOverride = null,
+    biliPagesOverride = null
+) {
     const sourceType = byId('sourceType').value;
     const transcriptOnly = transcriptOnlyOverride ?? isTranscriptMode();
     const modelConfig = transcriptOnly ? null : getSelectedModelConfig();
@@ -3233,7 +3242,14 @@ function validateAndBuildRequestBase(resumeTaskId = null, transcriptOnlyOverride
     byId('videoUrl').value = videoUrl;
     // 链接和选集一起取快照，不能等模型确认弹窗关闭后再读取另一个面板。
     let biliPages = resumeTaskId && videoUrl === currentTaskSourceUrl ? currentTaskBiliPages : null;
-    if (biliPagesPanelVisible(videoUrl)) {
+    if (Array.isArray(biliPagesOverride) && biliPagesOverride.length) {
+        // 框选针对的是一条具体的预览画面：即使分 P 面板里勾了别的集，也只按画面对应的那一 P 重跑。
+        biliPages = [...new Set(
+            biliPagesOverride
+                .map((value) => Number(value))
+                .filter((value) => Number.isInteger(value) && value > 0)
+        )];
+    } else if (biliPagesPanelVisible(videoUrl)) {
         biliPages = checkedBiliPages();
         if (!biliPages.length) return validationError('请至少勾选一个分 P');
     }
@@ -5240,9 +5256,10 @@ function markLiveTranscriptFinished() {
 function hardsubRegionTargetVideo() {
     const preview = byId('previewSection');
     const previewVideo = byId('previewVideo');
+    // 预览不必等结果落地才可框选：只要画面已经解析出来并可见，它就是最新的目标。
     if (
-        previewIsInResult()
-        && preview && !preview.classList.contains('is-empty')
+        preview && !preview.classList.contains('is-empty')
+        && !preview.classList.contains('is-idle')
         && previewVideo && !previewVideo.hidden && previewVideo.videoWidth > 0
     ) {
         return previewVideo;
@@ -5259,14 +5276,88 @@ function hardsubRegionTargetVideo() {
     return null;
 }
 
+function hardsubPreviewTargetInfo() {
+    if (!previewUrl) return null;
+    const session = previewSession || {};
+    const page = Number(session.page)
+        || Number(byId('previewPage')?.value)
+        || biliPageNumber(previewUrl)
+        || 1;
+    return {
+        kind: 'preview',
+        url: previewUrl,
+        bvid: session.bvid || biliVideoId(previewUrl),
+        page,
+        pageCount: Array.isArray(session.pages) ? session.pages.length : 0,
+    };
+}
+
+function hardsubRegionTargetInfo(video = hardsubRegionTargetVideo()) {
+    if (!video) return null;
+    if (video !== byId('previewVideo')) return { kind: 'result' };
+    return hardsubPreviewTargetInfo();
+}
+
+// 预览和当前任务是不是同一条视频、同一个分 P。只有对得上才恢复旧任务；
+// 换了视频还 resume 旧任务，OCR 会读旧视频，字幕也会串成上一条。
+function previewTargetMatchesCurrentTask(target) {
+    if (!target || target.kind !== 'preview') return true;
+    if (!currentTaskId || currentTaskSourceType !== 'url' || !currentTaskSourceUrl) return false;
+    const previewId = target.bvid || biliVideoId(target.url);
+    const taskId = biliVideoId(currentTaskSourceUrl);
+    if (previewId && taskId) {
+        if (previewId !== taskId) return false;
+    } else {
+        const previewKey = comparableUrl(target.url);
+        if (!previewKey || previewKey !== comparableUrl(currentTaskSourceUrl)) return false;
+    }
+    const page = Number(target.page) || 1;
+    const scoped = Array.isArray(currentTaskBiliPages)
+        ? currentTaskBiliPages
+            .map((value) => Number(value))
+            .filter((value) => Number.isInteger(value) && value > 0)
+        : [];
+    if (scoped.length) return scoped.length === 1 && scoped[0] === page;
+    const taskUrlPage = urlPageParam(currentTaskSourceUrl);
+    if (taskUrlPage > 0) return taskUrlPage === page;
+    // 链接没写页码：单 P 视频的默认范围就是这一页；多 P 未显式指定时任务覆盖整条视频。
+    return target.pageCount <= 1 && page === 1;
+}
+
+function hardsubPreviewTaskUrl(target) {
+    if (target && target.bvid) return `https://www.bilibili.com/video/${target.bvid}`;
+    return normalizeVideoInput(target && target.url) || (target && target.url) || '';
+}
+
 function updateHardsubRegionButton() {
-    const button = byId('adjustHardsubBtn');
-    if (!button) return;
-    const target = hardsubRegionTargetVideo();
-    button.disabled = !target;
-    button.title = target
-        ? '在画面上框选 OCR 只读的字幕区域，并用它重新生成字幕稿'
-        : '这个任务没有可预览的画面，无法框选字幕区域';
+    const resultButton = byId('adjustHardsubBtn');
+    const previewButton = byId('previewHardsubBtn');
+    const target = hardsubRegionTargetInfo();
+    const isPreview = Boolean(target && target.kind === 'preview');
+    if (resultButton) {
+        // 预览占着画面时，框选按钮就在预览头部；结果区这枚先让位，避免两个同名按钮。
+        resultButton.hidden = isPreview;
+        resultButton.disabled = !target || isPreview;
+        if (isPreview) {
+            resultButton.title = '在预览画面上方的「调整字幕区域」里框选';
+        } else if (!target) {
+            resultButton.title = '这个任务没有可预览的画面，无法框选字幕区域';
+        } else if (!previewTargetMatchesCurrentTask(target)) {
+            resultButton.title = '在当前预览画面上框选 OCR 只读的字幕区域，并按这个视频重新生成字幕稿';
+        } else {
+            resultButton.title = '在画面上框选 OCR 只读的字幕区域，并用它重新生成字幕稿';
+        }
+    }
+    if (previewButton) {
+        previewButton.disabled = !isPreview;
+        if (!isPreview) {
+            previewButton.title = '解析出视频后，可在画面上框选 OCR 只读的字幕区域';
+        } else if (!previewTargetMatchesCurrentTask(target)) {
+            previewButton.title = '在当前预览画面上框选 OCR 只读的字幕区域，并按这个视频开始转写';
+        } else {
+            previewButton.title = '在画面上框选 OCR 只读的字幕区域，并用它重新识别';
+        }
+    }
 }
 
 function videoContentRect(video) {
@@ -5365,9 +5456,19 @@ function openHardsubRegionEditor() {
         return;
     }
     activeRegionVideo = video;
-    hardsubRegionState = currentHardsubRegion
+    // 预览的是另一条视频时，旧任务的选区不属于它，从默认字幕带开始框。
+    const target = hardsubRegionTargetInfo(video);
+    hardsubRegionState = previewTargetMatchesCurrentTask(target) && currentHardsubRegion
         ? { ...currentHardsubRegion }
         : { ...DEFAULT_HARDSUB_REGION };
+    const applyButton = byId('hardsubRegionApplyBtn');
+    if (applyButton) {
+        // 预览阶段还没有旧任务可“重新识别”，按钮文案直接说明会开始转写。
+        applyButton.textContent = target && target.kind === 'preview'
+            && !previewTargetMatchesCurrentTask(target)
+            ? '用这个区域开始转写'
+            : '用这个区域重新识别';
+    }
     editor.hidden = false;
     video.pause();
     updateHardsubRegionPlayLabel();
@@ -5469,35 +5570,61 @@ function roundHardsubRegion(region) {
 function applyHardsubRegion() {
     if (!hardsubRegionState) return;
     const region = roundHardsubRegion(hardsubRegionState);
-    currentHardsubRegion = region;
+    const target = hardsubRegionTargetInfo(activeRegionVideo);
+    if (previewTargetMatchesCurrentTask(target)) currentHardsubRegion = region;
     closeHardsubRegionEditor();
-    reexecuteWithHardsubRegion(region);
+    reexecuteWithHardsubRegion(region, target);
 }
 
-async function reexecuteWithHardsubRegion(region) {
+async function reexecuteWithHardsubRegion(region, target = null) {
     if (isSubmitting || isTaskActive) {
         showToast('已有任务正在处理中', 'info');
         return;
     }
-    if (!currentTaskId) {
+    const previewTarget = target && target.kind === 'preview' ? target : null;
+    const switchToPreview = Boolean(previewTarget)
+        && !previewTargetMatchesCurrentTask(previewTarget);
+    if (!currentTaskId && !switchToPreview) {
         showToast('没有可重新识别的任务', 'info');
         return;
     }
-    // 重跑必须回到这条任务的实际来源：输入框里可能已经换成别的链接/文件
-    byId('sourceType').value = currentTaskSourceType === 'url' ? 'url' : 'local';
-    if (currentTaskSourceType === 'url' && currentTaskSourceUrl) {
-        byId('videoUrl').value = currentTaskSourceUrl;
+    if (switchToPreview) {
+        const targetUrl = hardsubPreviewTaskUrl(previewTarget);
+        if (!targetUrl) {
+            showToast('当前预览没有可用的视频链接', 'info');
+            return;
+        }
+        // 框选的是预览里的另一条视频：按它自己提交一条新任务，不能恢复旧任务。
+        byId('sourceType').value = 'url';
+        byId('videoUrl').value = targetUrl;
+    } else if (previewTarget) {
+        // 预览就是当前任务这条视频/这一 P：仍回到任务自己的来源链接恢复它。
+        byId('sourceType').value = 'url';
+        byId('videoUrl').value = currentTaskSourceUrl || hardsubPreviewTaskUrl(previewTarget);
+    } else {
+        // 重跑必须回到这条任务的实际来源：输入框里可能已经换成别的链接/文件
+        byId('sourceType').value = currentTaskSourceType === 'url' ? 'url' : 'local';
+        if (currentTaskSourceType === 'url' && currentTaskSourceUrl) {
+            byId('videoUrl').value = currentTaskSourceUrl;
+        }
     }
     toggleSourceType();
     updateVideoPlayButton();
-    showToast('正在用新区域重新识别，先生成字幕稿', 'info');
+    const pageNote = switchToPreview && previewTarget.page > 1 ? `（P${previewTarget.page}）` : '';
+    showToast(
+        switchToPreview
+            ? `正在按当前预览视频${pageNote}开始识别，先生成字幕稿`
+            : '正在用新区域重新识别，先生成字幕稿',
+        'info'
+    );
     await startSummary({
-        resumeCurrent: true,
+        resumeCurrent: !switchToPreview,
         retranscribe: true,
         transcriptOnly: true,
         ocrHardsub: true,
         preferSubtitles: false,
         hardsubRegion: region,
+        biliPages: switchToPreview ? [previewTarget.page] : null,
         skipBiliPrompt: true,
     });
 }

@@ -483,6 +483,7 @@ def test_manual_hardsub_region_editor_is_wired() -> None:
     """
     for element in (
         "adjustHardsubBtn",
+        "previewHardsubBtn",
         "hardsubRegionEditor",
         "hardsubRegionBox",
         "hardsubRegionApplyBtn",
@@ -498,10 +499,23 @@ def test_manual_hardsub_region_editor_is_wired() -> None:
         "videoContentRect",
         "resizeHardsubRegion",
         "updateHardsubRegionButton",
+        "hardsubPreviewTargetInfo",
+        "hardsubRegionTargetInfo",
+        "previewTargetMatchesCurrentTask",
+        "hardsubPreviewTaskUrl",
     ):
         assert f"function {name}(" in SCRIPT, f"缺少 {name}"
     assert ".region-box" in STYLE and ".region-handle" in STYLE
     assert "bindListener('adjustHardsubBtn', 'click', openHardsubRegionEditor);" in SCRIPT
+    assert "bindListener('previewHardsubBtn', 'click', openHardsubRegionEditor);" in SCRIPT
+    preview_section = PAGE.split('id="previewSection"', 1)[1].split("</section>", 1)[0]
+    assert 'id="previewHardsubBtn"' in preview_section, (
+        "预览头部的选区按钮不能藏在结果区里，还没出结果时也要能看到"
+    )
+    target_video = re.search(r"function hardsubRegionTargetVideo\(.*?\n\}", SCRIPT, re.S)
+    assert target_video and "previewIsInResult()" not in target_video.group(0), (
+        "预览阶段也要能把预览画面当成框选目标，不能等结果区接管后才可用"
+    )
     assert "videoContentRect(" in SCRIPT and "Math.min(rect.width / viewWidth" in SCRIPT, (
         "object-fit: contain 的黑边没有换算，框选会偏"
     )
@@ -510,14 +524,17 @@ def test_manual_hardsub_region_editor_is_wired() -> None:
     assert rerun, "没有重跑入口"
     body = rerun.group(0)
     for needle in (
-        "resumeCurrent: true",
+        "previewTargetMatchesCurrentTask(previewTarget)",
+        "resumeCurrent: !switchToPreview",
         "retranscribe: true",
         "transcriptOnly: true",
         "ocrHardsub: true",
         "preferSubtitles: false",
         "hardsubRegion: region",
+        "biliPages: switchToPreview ? [previewTarget.page] : null",
     ):
         assert needle in body, f"重跑缺少 {needle}"
+    assert "resumeCurrent: true" not in body, "换了预览视频仍然恢复旧任务会串稿"
     assert "hardsub_region = overrides.hardsubRegion" in SCRIPT, (
         "请求体没有带上手动框选区域"
     )

@@ -164,6 +164,8 @@
                     <span class="sr-only">分 P</span>
                     <select id="previewPage"></select>
                 </label>
+                <!-- 选区按钮常驻在预览上：还没转写出一条任务时，也能先框好字幕区域再开始 -->
+                <button id="previewHardsubBtn" class="result-media-toggle" type="button" disabled title="解析出视频后，可在画面上框选 OCR 只读的字幕区域">调整字幕区域</button>
                 <!-- 字幕栏默认展开：收起来只是右栏不占位，左边视频那栏宽度不动，尺寸不会跳 -->
                 <button id="previewSubtitleToggle" class="result-media-toggle is-on" type="button" aria-expanded="true" aria-controls="previewSubtitlePanel" title="展开 / 收起字幕栏">字幕</button>
                 <button id="previewCloseBtn" class="result-media-toggle" type="button" title="停止播放（Esc）">停止</button>
@@ -637,6 +639,6 @@
 </div>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="script.js?v=20261215-2"></script>
+<script src="script.js?v=20261217-2"></script>
 </body>
 </html>
